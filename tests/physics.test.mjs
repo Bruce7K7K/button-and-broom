@@ -3,7 +3,7 @@ import assert from 'node:assert';
 import { SHEET, DIFFICULTIES, ICE_CONDITIONS } from '../game/src/config.js';
 import { makeStone, stepStones, previewPath, weightForDistance, distanceToButton } from '../game/src/physics.js';
 import { chooseShot, makeRng } from '../game/src/ai.js';
-import { PUZZLES, envFor, snapshot, analyseShot, commentaryLine } from '../game/src/features.js';
+import { PUZZLES, envFor, snapshot, analyseShot, commentaryLine, inFreeGuardZone, checkGuardViolation, applyGuardViolation, weightRating, splitLine, endOutcomeLine } from '../game/src/features.js';
 
 function slide(stone, sweep = 0) {
   let hits = 0;
@@ -180,5 +180,78 @@ for (const [name, diff] of Object.entries(DIFFICULTIES)) {
   const hogFacts = analyseShot(snapshot([hog]), [hog], hog);
   assert.ok(hogFacts.hogged && hogFacts.grade === 'poor', 'hogged reads poor');
   console.log('ok commentary analysis: double great, hog poor');
+}
+
+// 12. Free Guard Zone + no-tick: inside five stones, clearing an
+// opponent guard is a violation (thrown removed, guard restored);
+// ticking a centre guard off line likewise; after five, both legal.
+{
+  const guard = makeStone('blue', 0.6, SHEET.teeY - 2.7);
+  assert.ok(inFreeGuardZone(guard), 'guard sits in FGZ');
+  assert.ok(!inFreeGuardZone(makeStone('blue', 0, SHEET.teeY)), 'house stone not FGZ');
+  const thrown = makeStone('red', 0.5, SHEET.teeY - 1);
+  const before = snapshot([guard, thrown]);
+  guard.out = true; // cleared out of play
+  const v = checkGuardViolation(before, [guard, thrown], thrown, 3);
+  assert.ok(v && v.type === 'fgz', 'FGZ violation detected');
+  applyGuardViolation(before, [guard, thrown], thrown, v);
+  assert.ok(!guard.out && Math.abs(guard.x - 0.6) < 1e-9, 'guard restored');
+  assert.ok(thrown.out, 'thrown stone removed');
+  assert.strictEqual(checkGuardViolation(before, [guard, thrown], thrown, 6), null,
+    'after five stones the hit is legal');
+  // No-tick: centre guard nudged off the centre line.
+  const centre = makeStone('blue', 0, SHEET.teeY - 2.9);
+  const t2 = makeStone('red', 0.4, SHEET.teeY - 1.2);
+  const before2 = snapshot([centre, t2]);
+  centre.x = 0.55;
+  const v2 = checkGuardViolation(before2, [centre, t2], t2, 2);
+  assert.ok(v2 && v2.type === 'no-tick', 'no-tick violation detected');
+  applyGuardViolation(before2, [centre, t2], t2, v2);
+  assert.strictEqual(centre.x, 0, 'centre guard restored to the line');
+  assert.ok(t2.out, 'ticker removed');
+  // Own guard cleared is fine; opponent house stone removed is fine.
+  const own = makeStone('red', 0.5, SHEET.teeY - 2.7);
+  const t3 = makeStone('red', 0, SHEET.teeY);
+  const before3 = snapshot([own, t3]);
+  own.out = true;
+  assert.strictEqual(checkGuardViolation(before3, [own, t3], t3, 2), null, 'own guard is fair game');
+  console.log('ok FGZ + no-tick: violations restored, legal after five');
+}
+// 13. Weight ratings, split line, end outcomes, keener ice, AI tactics.
+{
+  const bw = weightForDistance(SHEET.teeY);
+  assert.strictEqual(weightRating(bw * 0.7, bw).id, 'hog');
+  assert.strictEqual(weightRating(bw * 0.88, bw).id, 'guard');
+  assert.strictEqual(weightRating(bw, bw).id, 'draw');
+  assert.strictEqual(weightRating(bw * 1.1, bw).id, 'hack');
+  assert.strictEqual(weightRating(bw * 1.3, bw).id, 'board');
+  assert.ok(splitLine({ hog: 3.42, tee: 2.1 }).includes('3.42s'));
+  assert.strictEqual(splitLine({ hog: null }), '');
+  const label = (t) => t.toUpperCase();
+  assert.ok(endOutcomeLine({ winner: 'blue', points: 1, hammerTeam: 'red', label }).includes('STEAL'));
+  assert.ok(endOutcomeLine({ winner: null, points: 0, hammerTeam: 'red', label }).includes('Blanked'));
+  assert.ok(endOutcomeLine({ winner: 'red', points: 1, hammerTeam: 'red', label }).includes('Forced'));
+  assert.ok(endOutcomeLine({ winner: 'red', points: 2, hammerTeam: 'red', label }).includes('Deuce'));
+  // Keener ice: worn ice runs farther than fresh on the same weight.
+  const classic = ICE_CONDITIONS[0];
+  const fresh = previewPath(0, bw, 1, envFor('ai', 1, classic, 0)).rest;
+  const worn = previewPath(0, bw, 1, envFor('ai', 5, classic, 0.09)).rest;
+  assert.ok(worn.y > fresh.y + 0.4, `keener ice runs long: ${fresh.y.toFixed(2)} -> ${worn.y.toFixed(2)}`);
+  // AI hammer tactics: last stone, hammer, lying one -> draw for two.
+  const mine = makeStone('blue', 0.3, SHEET.teeY + 0.2);
+  const theirs = makeStone('red', -0.9, SHEET.teeY - 0.6);
+  const shot = chooseShot([mine, theirs], 'blue', 1, makeRng(7), DIFFICULTIES.club, null,
+    { hammer: 'blue', stonesThrown: 7 });
+  assert.strictEqual(shot.call, 'DRAW FOR TWO');
+  // AI respects FGZ: opponent guard up inside five, no take-out call.
+  const guard = makeStone('red', 0, SHEET.teeY - 2.8);
+  const shotRock = makeStone('red', 0.1, SHEET.teeY + 0.1);
+  for (let seed = 1; seed <= 20; seed++) {
+    const s = chooseShot([guard, shotRock], 'blue', 3, makeRng(seed), DIFFICULTIES.champion, null,
+      { hammer: 'red', stonesThrown: 2 });
+    assert.ok(!s.call.includes('TAKE-OUT') && !s.call.includes('FORCE'),
+      `FGZ respected, call=${s.call}`);
+  }
+  console.log('ok weight/splits/outcomes/keener ice/AI hammer tactics');
 }
 console.log('ALL PHYSICS CHECKS PASSED');
