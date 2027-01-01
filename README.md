@@ -7,12 +7,9 @@
 **Aim it. Curl it. Sweep it home.** Button & Broom is a complete curling game in the browser: real sheet geometry, late-bending curl physics, a rival skip that reads the house and calls draws, guards and take-outs — and a broom you actually have to work. Sweeping carries your stone farther *and* straighter, exactly like the real thing. And in **500 Years on Ice**, a bilingual story mode, you play through five centuries of curling history — learning the sport by living its eras. No downloads, no assets, no network: open it and play, offline, on desktop or touch.
 
 ![Title menu — story mode featured over a Crazy Ice sheet](screenshots/1-cover.jpg)
-![500 Years on Ice — the timeline of ten chapters](screenshots/5-story.jpg)
-![Story card — China Breaks Through, 2009-2010](screenshots/6-storycard.jpg)
-![Chapter 1 gameplay — 1511, rough pond ice, no sweeping](screenshots/7-storyplay.jpg)
-![Shot Puzzle — curl around the guard, dotted preview, live ticker](screenshots/2-aim.jpg)
-![Crazy Ice — bumpers, frost, speed strip, on-fire trail, commentary](screenshots/3-sweep.jpg)
-![End banner — per-end score table and confetti](screenshots/4-end.jpg)
+![500 Years on Ice — the timeline of ten chapters](screenshots/2-story.jpg)
+![Story card — China Breaks Through, 2009-2010](screenshots/3-storycard.jpg)
+![Crazy Ice — bumpers, frost, speed strip, on-fire trail, commentary](screenshots/4-sweep.jpg)
 
 ## Six ways to play
 
