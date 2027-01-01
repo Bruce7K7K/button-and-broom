@@ -16,12 +16,62 @@ export const MATCH = {
   endOptions: [3, 5, 8],
 };
 
-// Three game modes, picked on the title menu.
+// Five game modes, picked on the title menu.
 export const MODES = {
   ai: { id: 'ai', label: 'VS RIVAL AI', blurb: 'A duel against the rival skip' },
+  crazy: { id: 'crazy', label: 'CRAZY ICE', blurb: 'Bumpers, speed strip, frost!' },
+  puzzles: { id: 'puzzles', label: 'SHOT PUZZLES', blurb: '8 endgames, earn 3 stars' },
   duo: { id: 'duo', label: '2 PLAYERS', blurb: 'Same keyboard, red vs blue' },
-  challenge: { id: 'challenge', label: 'BUTTON CHALLENGE', blurb: '10 stones, closest wins points' },
+  challenge: { id: 'challenge', label: 'BUTTON CHALLENGE', blurb: '10 stones, closest wins' },
 };
+
+// Ice conditions, drawn fresh every end of a match and announced at the
+// start: frictionScale multiplies ice drag, curlScale the turn's bend.
+export const ICE_CONDITIONS = [
+  { id: 'classic', label: 'CLASSIC ICE', blurb: 'True and honest', frictionScale: 1, curlScale: 1, tint: null },
+  { id: 'slow', label: 'SLOW ICE', blurb: 'Heavy pebble — throw it harder', frictionScale: 1.2, curlScale: 0.8, tint: 'rgba(255,255,255,0.20)' },
+  { id: 'fast', label: 'FAST ICE', blurb: 'Glass! Everything runs long', frictionScale: 0.82, curlScale: 1.12, tint: 'rgba(90,180,255,0.14)' },
+  { id: 'curl', label: 'BIG CURL', blurb: 'The turn bites — aim wide', frictionScale: 1.02, curlScale: 1.75, tint: 'rgba(160,120,255,0.10)' },
+];
+
+// Crazy Ice furniture. Bumpers are springy posts a stone banks off;
+// zones change the drag under the stone: the polished SPEED STRIP lets
+// it glide, FROST patches grab and kill it. Layouts rotate each end.
+export const CRAZY_LAYOUTS = [
+  {
+    bumpers: [
+      { x: -1.1, y: 13.1, r: 0.23 }, { x: 1.1, y: 13.1, r: 0.23 }, { x: 0, y: 14.9, r: 0.23 },
+    ],
+    zones: [
+      { x: -2.375, y: 11.7, w: 4.75, h: 1.1, type: 'boost', label: 'SPEED STRIP' },
+      { x: -2.1, y: 14.0, w: 1.25, h: 1.5, type: 'frost', label: 'FROST' },
+      { x: 0.85, y: 14.0, w: 1.25, h: 1.5, type: 'frost', label: 'FROST' },
+    ],
+  },
+  {
+    bumpers: [
+      { x: 0, y: 12.6, r: 0.23 }, { x: -1.35, y: 14.6, r: 0.23 }, { x: 1.35, y: 14.6, r: 0.23 },
+      { x: 0, y: 16.0, r: 0.2 },
+    ],
+    zones: [
+      { x: -0.55, y: 11.4, w: 1.1, h: 2.6, type: 'boost', label: 'SPEED LANE' },
+      { x: -2.2, y: 15.2, w: 1.5, h: 1.3, type: 'frost', label: 'FROST' },
+      { x: 0.7, y: 15.2, w: 1.5, h: 1.3, type: 'frost', label: 'FROST' },
+    ],
+  },
+  {
+    bumpers: [
+      { x: -0.75, y: 13.6, r: 0.23 }, { x: 0.75, y: 13.6, r: 0.23 },
+      { x: -1.6, y: 15.6, r: 0.2 }, { x: 1.6, y: 15.6, r: 0.2 },
+    ],
+    zones: [
+      { x: -2.375, y: 12.4, w: 4.75, h: 0.9, type: 'boost', label: 'SPEED STRIP' },
+      { x: -0.65, y: 14.6, w: 1.3, h: 1.2, type: 'frost', label: 'FROST TRAP' },
+    ],
+  },
+];
+
+export const ZONE_FRICTION = { boost: 0.32, frost: 2.7 };
 
 // AI difficulty: error scale multiplies the skip's line/weight wander,
 // aggression scales how eagerly it calls take-outs and guards.

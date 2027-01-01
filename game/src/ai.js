@@ -18,7 +18,7 @@ function gauss(rng) {
 
 // Choose a shot for `team`. Returns { angle, power, turn, call } where
 // call is the skip's shouted plan, shown on screen.
-export function chooseShot(stones, team, stonesLeft, rng, difficulty = DIFFICULTIES.club) {
+export function chooseShot(stones, team, stonesLeft, rng, difficulty = DIFFICULTIES.club, env = null) {
   const live = stones.filter((s) => !s.out);
   const mine = live.filter((s) => s.team === team && inHouse(s));
   const theirs = live.filter((s) => s.team !== team && inHouse(s));
@@ -44,11 +44,13 @@ export function chooseShot(stones, team, stonesLeft, rng, difficulty = DIFFICULT
   }
 
   const turn = target.x > 0.15 ? -1 : target.x < -0.15 ? 1 : (rng() < 0.5 ? 1 : -1);
-  // Aim off for the curl: throw wide of the target, let the turn bring it in.
-  const curlAllowance = 0.55;
+  // Aim off for the curl: throw wide of the target, let the turn bring
+  // it in. The skip reads the ice too — slow ice wants more weight,
+  // big-curl ice wants a wider line.
+  const curlAllowance = 0.55 * (env ? env.curlScale || 1 : 1);
   const aimX = target.x - turn * curlAllowance;
   const travel = Math.hypot(aimX, target.y - SHEET.hackY);
-  let power = weightForDistance(travel);
+  let power = weightForDistance(travel, env ? env.frictionScale || 1 : 1);
   if (takeout) power *= 1.22; // hitting weight: arrive with pace
   const angle = Math.atan2(aimX, target.y - SHEET.hackY);
 

@@ -1,5 +1,17 @@
 // Stone physics: ice friction, curl from the turn, sweeping, collisions.
-import { SHEET, PHYSICS } from './config.js';
+import { SHEET, PHYSICS, ZONE_FRICTION } from './config.js';
+
+// The ice a stone slides on: overall drag/curl scales (the end's ice
+// condition) plus Crazy Ice furniture — friction zones and bumpers.
+export const CLASSIC_ENV = { frictionScale: 1, curlScale: 1, zones: [], bumpers: [] };
+
+export function zoneAt(env, x, y) {
+  if (!env || !env.zones) return null;
+  for (const zone of env.zones) {
+    if (x >= zone.x && x <= zone.x + zone.w && y >= zone.y && y <= zone.y + zone.h) return zone;
+  }
+  return null;
+}
 
 let nextStoneId = 1;
 
@@ -24,7 +36,8 @@ export function speedOf(stone) {
 }
 
 // One physics step for every stone. `sweep` is 0..1 for the thrown stone.
-export function stepStones(stones, thrown, sweep, dt, onHit) {
+// `env` carries the ice condition and Crazy Ice furniture (see above).
+export function stepStones(stones, thrown, sweep, dt, onHit, env = CLASSIC_ENV) {
   for (const stone of stones) {
     if (stone.out || !stone.moving) continue;
     const speed = speedOf(stone);
@@ -36,14 +49,20 @@ export function stepStones(stones, thrown, sweep, dt, onHit) {
     const sweeping = stone === thrown ? sweep : 0;
     // Curl: sideways acceleration perpendicular to travel, stronger as
     // the stone slows — the late bend every curler plays for.
-    const curl = PHYSICS.curlAccel * stone.turn * (1.6 - Math.min(speed, 2.4) / 2.4)
+    const curl = PHYSICS.curlAccel * (env.curlScale || 1) * stone.turn
+      * (1.6 - Math.min(speed, 2.4) / 2.4)
       * (1 - PHYSICS.sweepCurlCut * sweeping);
     const px = stone.vy / speed; // right of travel: turn +1 curls right
     const py = -stone.vx / speed;
     stone.vx += px * curl * dt;
     stone.vy += py * curl * dt;
-    // Ice drag, cut by sweeping.
-    const drag = PHYSICS.friction * (1 - PHYSICS.sweepFrictionCut * sweeping);
+    // Ice drag: the end's condition, the zone under the stone (Crazy
+    // Ice speed strip / frost), cut by sweeping.
+    const zone = zoneAt(env, stone.x, stone.y);
+    stone.zone = zone ? zone.type : null;
+    const drag = PHYSICS.friction * (env.frictionScale || 1)
+      * (zone ? ZONE_FRICTION[zone.type] : 1)
+      * (1 - PHYSICS.sweepFrictionCut * sweeping);
     const slowed = Math.max(0, speed - drag * dt);
     stone.vx *= slowed / speed;
     stone.vy *= slowed / speed;
@@ -56,6 +75,7 @@ export function stepStones(stones, thrown, sweep, dt, onHit) {
     }
   }
   collideStones(stones, onHit);
+  collideBumpers(stones, env, onHit);
   for (const stone of stones) {
     if (stone.out) continue;
     if (Math.abs(stone.x) > SHEET.halfWidth + SHEET.stoneRadius || stone.y > SHEET.backY + SHEET.stoneRadius || stone.y < -1.2) {
@@ -99,6 +119,36 @@ function collideStones(stones, onHit) {
   }
 }
 
+// Crazy Ice bumpers: fixed springy posts. A stone banks off with most
+// of its pace kept — bank shots around guards are very much on.
+function collideBumpers(stones, env, onHit) {
+  if (!env || !env.bumpers || env.bumpers.length === 0) return;
+  for (const stone of stones) {
+    if (stone.out) continue;
+    for (const bumper of env.bumpers) {
+      const dx = stone.x - bumper.x;
+      const dy = stone.y - bumper.y;
+      const minDist = bumper.r + SHEET.stoneRadius;
+      const dist = Math.hypot(dx, dy);
+      if (dist === 0 || dist >= minDist) continue;
+      const nx = dx / dist;
+      const ny = dy / dist;
+      stone.x = bumper.x + nx * minDist;
+      stone.y = bumper.y + ny * minDist;
+      const vn = stone.vx * nx + stone.vy * ny;
+      if (vn < 0) {
+        const bounce = 0.92; // springy post, livelier than granite
+        stone.vx -= (1 + bounce) * vn * nx;
+        stone.vy -= (1 + bounce) * vn * ny;
+        stone.moving = speedOf(stone) >= PHYSICS.stopSpeed;
+        stone.touched = true; // a banked stone has "touched" for hog rule
+        stone.bumperHits = (stone.bumperHits || 0) + 1;
+        if (onHit) onHit(Math.min(1, Math.abs(vn) / 2.2), stone, { ...bumper, isBumper: true });
+      }
+    }
+  }
+}
+
 export function distance(a, b) {
   return Math.hypot(a.x - b.x, a.y - b.y);
 }
@@ -113,7 +163,7 @@ export function inHouse(stone) {
 
 // Simulate a throw with no collisions: the dotted aim preview and the
 // AI's weight judgement both read from this.
-export function previewPath(angle, power, turn) {
+export function previewPath(angle, power, turn, env = CLASSIC_ENV) {
   const ghost = makeStone('red', 0, SHEET.hackY);
   ghost.vx = Math.sin(angle) * power;
   ghost.vy = Math.cos(angle) * power;
@@ -122,7 +172,7 @@ export function previewPath(angle, power, turn) {
   const points = [{ x: ghost.x, y: ghost.y }];
   const dt = 1 / 60;
   for (let step = 0; step < 60 * 30 && ghost.moving; step++) {
-    stepStones([ghost], ghost, 0, dt, null);
+    stepStones([ghost], ghost, 0, dt, null, env);
     if (step % 9 === 0) points.push({ x: ghost.x, y: ghost.y });
     if (ghost.y > SHEET.backY + 0.5) break;
   }
@@ -132,6 +182,6 @@ export function previewPath(angle, power, turn) {
 
 // The speed that carries a stone from the hack to rest at `targetY`
 // on a straight line — the weight scale behind the power meter.
-export function weightForDistance(targetY) {
-  return Math.sqrt(2 * PHYSICS.friction * Math.max(0, targetY - SHEET.hackY));
+export function weightForDistance(targetY, frictionScale = 1) {
+  return Math.sqrt(2 * PHYSICS.friction * frictionScale * Math.max(0, targetY - SHEET.hackY));
 }

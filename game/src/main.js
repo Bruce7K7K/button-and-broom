@@ -1,13 +1,17 @@
 // Button & Broom — match flow and input.
-// Modes: vs AI (3 difficulties), 2-player local, Button Challenge.
+// Modes: vs AI (3 difficulties), Crazy Ice (bumpers/zones vs AI),
+// Shot Puzzles (8 endgames), 2-player local, Button Challenge.
+// Every match end rolls an ice condition; every throw gets a
+// broadcast commentary line; good shots build an on-fire streak.
 // Phases: title -> aim -> charge -> slide -> (next stone | endBanner)
 //         -> matchEnd, plus tutorial / paused overlays on top.
 // Screenshot scenes (?shot=cover|aim|sweep|end) pose real game states so
 // the entry's screenshots show the game itself, mid-play.
-import { SHEET, MATCH, MODES, DIFFICULTIES, CHALLENGE, otherTeam } from './config.js';
+import { SHEET, MATCH, MODES, DIFFICULTIES, CHALLENGE, ICE_CONDITIONS, otherTeam } from './config.js';
 import { makeStone, stepStones, previewPath, weightForDistance, distanceToButton, inHouse, speedOf } from './physics.js';
 import { chooseShot, makeRng } from './ai.js';
-import { drawScene, VIEW, menuButtons, bannerButton } from './render.js';
+import { PUZZLES, ACHIEVEMENTS, envFor, snapshot, analyseShot, commentaryLine } from './features.js';
+import { drawScene, VIEW, menuButtons, bannerButton, puzzleButtons } from './render.js';
 import { ensureAudio, stoneClick, releaseWhoosh, setSweepSound, setSlideSound, scoreChime, crowdCheer, uiClick } from './audio.js';
 
 const canvas = document.getElementById('game');
@@ -28,6 +32,7 @@ function persist() {
     localStorage.setItem('button-and-broom', JSON.stringify({
       mode: state.mode, difficulty: state.difficulty, ends: state.endsTotal,
       bestChallenge: state.bestChallenge, seenTutorial: state.seenTutorial,
+      puzzleStars: state.puzzleStars, achievements: state.achievements,
     }));
   } catch { /* private mode: play without saving */ }
 }
@@ -80,7 +85,37 @@ const state = {
   challengeScore: 0,
   challengeLast: '',
   bestChallenge: saved.bestChallenge || 0,
+  // v3: ice condition, commentary ticker, streaks, achievements, puzzles
+  ice: ICE_CONDITIONS[0],
+  commentary: '',
+  commentaryT: 0,
+  toast: null, // { label, desc, t } achievement unlock
+  streak: { red: 0, blue: 0 },
+  achievements: saved.achievements || {},
+  puzzleStars: saved.puzzleStars || {},
+  puzzleIndex: 0,
+  puzzleLeft: 0,
+  puzzleResult: null, // { stars, verdict }
+  beforeShot: null,
 };
+
+function currentEnv() {
+  return envFor(state.mode, state.end, state.ice);
+}
+
+function setCommentary(text) {
+  state.commentary = text;
+  state.commentaryT = 7;
+}
+
+function unlock(id) {
+  if (state.achievements[id]) return;
+  state.achievements[id] = true;
+  const def = ACHIEVEMENTS.find((a) => a.id === id);
+  if (def) state.toast = { label: def.label, desc: def.desc, t: 4.2 };
+  persist();
+  scoreChime(true);
+}
 
 const MIN_SPEED = weightForDistance(8.5);
 const MAX_SPEED = weightForDistance(23.5);
@@ -93,13 +128,13 @@ function say(message, sub = '') {
 
 function teamLabel(team) {
   if (state.mode === 'duo') return team === 'red' ? 'RED' : 'BLUE';
-  if (state.mode === 'challenge') return 'YOU';
+  if (state.mode === 'challenge' || state.mode === 'puzzles') return 'YOU';
   return team === 'red' ? 'YOU' : 'RIVAL';
 }
 
 function isHumanTurn() {
-  if (state.mode === 'duo' || state.mode === 'challenge') return true;
-  return state.turnTeam === 'red';
+  if (state.mode === 'duo' || state.mode === 'challenge' || state.mode === 'puzzles') return true;
+  return state.turnTeam === 'red'; // ai and crazy both duel the rival
 }
 
 // ---- particles -----------------------------------------------------------
@@ -145,8 +180,14 @@ function startMatch() {
   state.end = 1;
   state.hammer = 'red';
   state.paused = false;
+  state.streak = { red: 0, blue: 0 };
   if (state.mode === 'challenge') startChallenge();
-  else startEnd();
+  else if (state.mode === 'puzzles') {
+    state.phase = 'puzzleSelect';
+    state.ice = ICE_CONDITIONS[0];
+    state.cameraTargetY = SHEET.teeY - 1.1;
+    say('SHOT PUZZLES', 'Pick an endgame — 3 stars if you nail it');
+  } else startEnd();
   if (!state.seenTutorial) {
     state.tutorial = true;
     state.tutorialStep = 0;
@@ -158,16 +199,17 @@ function startEnd() {
   state.thrown = null;
   state.stonesLeft = { red: MATCH.stonesPerTeam, blue: MATCH.stonesPerTeam };
   state.turnTeam = otherTeam(state.hammer); // hammer throws last
-  const hammerName = teamLabel(state.hammer);
-  say(`END ${state.end}`, state.mode === 'duo'
-    ? `${hammerName} holds the hammer — last stone.`
-    : state.hammer === 'red' ? 'You hold the hammer — last stone is yours.' : 'Rival holds the hammer this end.');
+  // Fresh ice every end, announced on the commentary ticker.
+  state.ice = ICE_CONDITIONS[Math.floor(rng() * ICE_CONDITIONS.length)];
+  setCommentary(`ICE REPORT — END ${state.end}: ${state.ice.label}. ${state.ice.blurb}.`
+    + (state.mode === 'crazy' ? ' Bumpers and frost are live!' : ''));
   nextStone();
 }
 
 // Button Challenge: 10 stones at the button, guard stones appear as
 // obstacles from stone 4, scoring rings pay 100 / 50 / 25 / 10.
 function startChallenge() {
+  state.ice = ICE_CONDITIONS[0]; // fair ice: scores stay comparable
   state.stones = [];
   state.challengeLeft = CHALLENGE.stones;
   state.challengeScore = 0;
@@ -212,7 +254,7 @@ function nextChallengeStone() {
   state.zoomTarget = 0.92;
   state.phase = 'aim';
   state.aimAngle = 0;
-  state.charge = chargeForSpeed(weightForDistance(SHEET.teeY));
+  state.charge = chargeForSpeed(weightForDistance(SHEET.teeY, currentEnv().frictionScale));
   updateAim();
   say(`STONE ${thrownSoFar + 1} OF ${CHALLENGE.stones} — SCORE ${state.challengeScore}`,
     state.challengeLast || 'Mouse aims · Q/E turn · hold and release to throw');
@@ -236,6 +278,67 @@ function finishChallenge() {
   state.cameraTargetY = SHEET.teeY - 0.6;
 }
 
+// ---- Shot Puzzles ---------------------------------------------------------
+function startPuzzle(index) {
+  state.puzzleIndex = index;
+  const puzzle = PUZZLES[index];
+  state.ice = ICE_CONDITIONS[0];
+  state.streak = { red: 0, blue: 0 };
+  state.puzzleResult = null;
+  state.puzzleLeft = puzzle.throws;
+  state.stones = puzzle.setup.map((spec) => {
+    const stone = makeStone(spec.team, spec.x, spec.y);
+    stone.tag = spec.tag;
+    stone.angle = spec.x * 2 + spec.y;
+    return stone;
+  });
+  setCommentary(`PUZZLE ${index + 1}: ${puzzle.title} — ${puzzle.goal}`);
+  nextPuzzleStone();
+}
+
+function nextPuzzleStone() {
+  const puzzle = PUZZLES[state.puzzleIndex];
+  if (state.puzzleLeft === 0) {
+    finishPuzzle();
+    return;
+  }
+  const stone = makeStone('red', 0, SHEET.hackY);
+  stone.puzzleThrown = true;
+  state.stones.push(stone);
+  state.thrown = stone;
+  state.turnTeam = 'red';
+  state.cameraTargetY = 2.2;
+  state.zoomTarget = 0.92;
+  state.phase = 'aim';
+  state.aimAngle = 0;
+  state.charge = chargeForSpeed(weightForDistance(SHEET.teeY, currentEnv().frictionScale));
+  updateAim();
+  say(`${puzzle.title} — ${state.puzzleLeft} STONE${state.puzzleLeft > 1 ? 'S' : ''} LEFT`, puzzle.hint);
+}
+
+function finishPuzzle() {
+  const puzzle = PUZZLES[state.puzzleIndex];
+  const result = puzzle.judge(state.stones);
+  state.puzzleResult = result;
+  const prev = state.puzzleStars[puzzle.id] || 0;
+  if (result.stars > prev) state.puzzleStars[puzzle.id] = result.stars;
+  persist();
+  if (result.stars === 3) unlock('puzzle-star');
+  state.phase = 'puzzleResult';
+  state.bannerT = 0;
+  state.cameraTargetY = SHEET.teeY - 0.9;
+  state.zoomTarget = 1;
+  state.message = '';
+  state.subMessage = '';
+  status.textContent = `${puzzle.title}: ${result.stars} stars. ${result.verdict}`;
+  setCommentary(result.verdict);
+  scoreChime(result.stars > 0);
+  if (result.stars === 3) {
+    crowdCheer(true);
+    confetti();
+  }
+}
+
 function nextStone() {
   if (state.stonesLeft.red === 0 && state.stonesLeft.blue === 0) {
     finishEnd();
@@ -250,7 +353,7 @@ function nextStone() {
   if (isHumanTurn()) {
     state.phase = 'aim';
     state.aimAngle = 0;
-    state.charge = chargeForSpeed(weightForDistance(SHEET.teeY));
+    state.charge = chargeForSpeed(weightForDistance(SHEET.teeY, currentEnv().frictionScale));
     updateAim();
     say(`END ${state.end} — ${teamLabel(team)} TO THROW`, 'Mouse aims · Q/E turn · hold and release to throw');
   } else {
@@ -266,7 +369,7 @@ function chargeForSpeed(speed) {
 
 function updateAim() {
   state.chargeSpeed = MIN_SPEED + state.charge * (MAX_SPEED - MIN_SPEED);
-  state.preview = previewPath(state.aimAngle, state.chargeSpeed, state.turn);
+  state.preview = previewPath(state.aimAngle, state.chargeSpeed, state.turn, currentEnv());
 }
 
 function throwStone(angle, power, turn) {
@@ -277,7 +380,10 @@ function throwStone(angle, power, turn) {
   stone.spin = turn * 0.55;
   stone.moving = true;
   stone.touched = false;
+  stone.bumperHits = 0;
+  state.beforeShot = snapshot(state.stones);
   if (state.mode === 'challenge') state.challengeLeft--;
+  else if (state.mode === 'puzzles') state.puzzleLeft--;
   else state.stonesLeft[stone.team]--;
   state.lastSpeed = power;
   state.phase = 'slide';
@@ -292,6 +398,26 @@ function finishStone() {
   setSweepSound(0);
   setSlideSound(0);
   state.zoomTarget = 1;
+  // Hog-line rule first so analysis sees the stone as removed.
+  const hogged = !stone.out && !stone.touched && stone.y < SHEET.hogY
+    && state.mode !== 'challenge';
+  if (hogged) stone.out = true;
+  const facts = state.beforeShot ? analyseShot(state.beforeShot, state.stones, stone) : null;
+  if (facts) {
+    setCommentary(commentaryLine(facts, teamLabel(stone.team)));
+    // Streaks: good/great builds the fire, poor puts it out.
+    if (facts.grade === 'good' || facts.grade === 'great') {
+      state.streak[stone.team]++;
+      if (state.streak[stone.team] >= 3 && stone.team === 'red') unlock('on-fire');
+    } else if (facts.grade === 'poor') {
+      state.streak[stone.team] = 0;
+    }
+    if (stone.team === 'red' || state.mode === 'duo') {
+      if (facts.oppRemoved >= 2) unlock('double');
+      if (facts.inHouse && facts.dist <= 0.15) unlock('button-kisser');
+      if (facts.bumperHits > 0 && facts.inHouse) unlock('bank-shot');
+    }
+  }
   if (state.mode === 'challenge') {
     const dist = distanceToButton(stone);
     const ring = stone.out ? null : CHALLENGE.rings.find((r) => dist <= r.maxDist);
@@ -304,14 +430,20 @@ function finishStone() {
       spawnParticles(stone.x, stone.y, 46, '#ffd166', 1.8, 1.4);
       scoreChime(true);
     }
+    if (points === 100) unlock('century');
     state.cameraTargetY = SHEET.teeY - 1.2;
     state.phase = 'settling';
     setTimeout(nextChallengeStone, 950);
     return;
   }
-  // Hog-line rule: a stone that never crossed and touched nothing is out.
-  if (!stone.out && !stone.touched && stone.y < SHEET.hogY) {
-    stone.out = true;
+  if (state.mode === 'puzzles') {
+    if (hogged) say('HOGGED!', 'It never crossed the hog line — stone removed.');
+    state.cameraTargetY = SHEET.teeY - 1.2;
+    state.phase = 'settling';
+    setTimeout(nextPuzzleStone, 850);
+    return;
+  }
+  if (hogged) {
     say('HOGGED!', 'It never crossed the hog line — stone removed.');
   }
   state.cameraTargetY = SHEET.teeY - 1.2;
@@ -362,6 +494,14 @@ function finishEnd() {
   state.subMessage = '';
   state.bannerT = 0;
   status.textContent = `${state.bannerTitle} ${state.bannerText}`;
+  if (winner && (winner === 'red' || state.mode === 'duo')) {
+    if (points >= 3) unlock('big-end');
+    const rivalInHouse = state.stones.some((s) => s.team !== winner && inHouse(s));
+    if (!rivalInHouse) unlock('shutout');
+  }
+  setCommentary(winner
+    ? `END ${state.end}: ${teamLabel(winner)} take ${points}. ${scoreLine}.`
+    : `END ${state.end}: blanked. ${scoreLine} — hammer stays put.`);
   const humanWonEnd = winner === 'red' || state.mode === 'duo';
   scoreChime(humanWonEnd);
   if (winner && humanWonEnd) {
@@ -388,10 +528,11 @@ function finishEnd() {
 }
 
 function backToTitle() {
-  state.phase = 'title';
+  const keepMode = state.mode;
   state.paused = false;
   state.tutorial = false;
-  setupShot('cover');
+  setupShot('cover'); // dressed Crazy Ice backdrop behind the menu
+  state.mode = keepMode;
   state.frozen = false;
   state.phase = 'title';
   state.sweep = 0;
@@ -404,7 +545,12 @@ function update(dt) {
   state.cameraY += (state.cameraTargetY - state.cameraY) * Math.min(1, dt * 3.2);
   state.zoom += (state.zoomTarget - state.zoom) * Math.min(1, dt * 2.4);
   state.shake = Math.max(0, state.shake - dt * 2.2);
-  if (state.phase === 'endBanner' || state.phase === 'matchEnd') state.bannerT += dt;
+  if (state.phase === 'endBanner' || state.phase === 'matchEnd' || state.phase === 'puzzleResult') state.bannerT += dt;
+  if (state.commentaryT > 0) state.commentaryT -= dt;
+  if (state.toast) {
+    state.toast.t -= dt;
+    if (state.toast.t <= 0) state.toast = null;
+  }
 
   // Particles drift, fall and fade.
   for (const p of state.particles) {
@@ -430,7 +576,7 @@ function update(dt) {
     if (state.aiTimer <= 0) {
       const shot = chooseShot(
         state.stones.filter((s) => s !== state.thrown), 'blue', state.stonesLeft.blue, rng,
-        DIFFICULTIES[state.difficulty],
+        DIFFICULTIES[state.difficulty], currentEnv(),
       );
       say(`RIVAL CALLS: ${shot.call}`, '');
       throwStone(shot.angle, shot.power, shot.turn);
@@ -443,10 +589,10 @@ function update(dt) {
       // Sweeping: mouse/touch wiggle speed becomes brush power. The AI
       // sweeps its own stone at a strength set by difficulty.
       const wiggle = Math.abs(state.mouseX - state.lastMouseX);
-      const humanSweeping = isHumanTurn() || state.mode !== 'ai';
-      const target = thrown.team === 'blue' && state.mode === 'ai'
+      const aiThrowing = thrown.team === 'blue' && (state.mode === 'ai' || state.mode === 'crazy');
+      const target = aiThrowing
         ? DIFFICULTIES[state.difficulty].sweep
-        : humanSweeping && state.sweepHeld
+        : state.sweepHeld
           ? Math.min(1, wiggle / 26 + 0.25)
           : 0;
       state.sweep += (target - state.sweep) * Math.min(1, dt * 10);
@@ -455,20 +601,33 @@ function update(dt) {
       if (thrown.moving && state.sweep > 0.45 && Math.random() < 0.75) {
         spawnParticles(thrown.x, thrown.y + 0.3, 2, 'rgba(255,255,255,0.9)', 0.55, 0.5);
       }
+      // On fire: a hot streak leaves a flame trail down the sheet.
+      if (thrown.moving && state.streak[thrown.team] >= 2) {
+        const flame = ['#ff6b35', '#ffb703', '#ffd166'][Math.floor(Math.random() * 3)];
+        spawnParticles(thrown.x, thrown.y - 0.15, 3, flame, 0.35, 1.5);
+      }
       if (thrown.moving && thrown.y > 3) {
         state.cameraTargetY = Math.min(SHEET.teeY - 0.8, Math.max(2.2, thrown.y + 2.6));
       }
     }
     const steps = 3;
+    const env = currentEnv();
     for (let i = 0; i < steps; i++) {
       stepStones(state.stones, thrown, state.sweep, dt / steps, (strength, a, b) => {
         stoneClick(strength);
+        if (b.isBumper) {
+          // Springy post: orange sparks and a boing of a shake.
+          spawnParticles(b.x, b.y, Math.round(8 + strength * 18), '#ffb703', 1.2, 1.1);
+          state.shake = Math.min(1, 0.3 + strength * 0.7);
+          say('BOING!', 'Off the bumper — bank shot!');
+          return;
+        }
         // Ice chips fly where granite meets granite; hard hits shake.
         spawnParticles((a.x + b.x) / 2, (a.y + b.y) / 2, Math.round(6 + strength * 22),
           'rgba(230,245,255,0.95)', 0.8 + strength * 1.5, 0.8);
         if (strength > 0.45) state.shake = Math.min(1, strength);
         if (strength > 0.7) say('CRACK!', 'Granite on granite — that one moved.');
-      });
+      }, env);
     }
     if (state.phase === 'slide' && state.stones.every((s) => s.out || !s.moving)) {
       state.settleTimer += dt;
@@ -544,6 +703,22 @@ canvas.addEventListener('pointerdown', (event) => {
   }
   if (state.paused) return;
   if (state.phase === 'title') { handleMenuClick(pos); return; }
+  if (state.phase === 'puzzleSelect' || state.phase === 'puzzleResult') {
+    for (const button of puzzleButtons(state)) {
+      if (!hit(button, pos)) continue;
+      uiClick();
+      if (button.action === 'puzzle') startPuzzle(button.value);
+      if (button.action === 'retry') startPuzzle(state.puzzleIndex);
+      if (button.action === 'nextPuzzle') startPuzzle((state.puzzleIndex + 1) % PUZZLES.length);
+      if (button.action === 'puzzleList') {
+        state.phase = 'puzzleSelect';
+        say('SHOT PUZZLES', 'Pick an endgame — 3 stars if you nail it');
+      }
+      if (button.action === 'menu') backToTitle();
+      return;
+    }
+    return;
+  }
   if (state.phase === 'endBanner' || state.phase === 'matchEnd') {
     if (hit(bannerButton(state), pos)) {
       uiClick();
@@ -594,9 +769,11 @@ window.addEventListener('keydown', (event) => {
   if (key === 'm' && state.phase !== 'title') backToTitle();
   if (key === 'r' && state.phase !== 'title') startMatch();
   if (key === 'enter' && state.phase === 'title') { persist(); startMatch(); }
-  if (key === '1') state.mode = 'ai';
-  if (key === '2') state.mode = 'duo';
-  if (key === '3') state.mode = 'challenge';
+  if (state.phase === 'title' && ['1', '2', '3', '4', '5'].includes(key)) {
+    state.mode = Object.keys(MODES)[Number(key) - 1];
+    persist();
+  }
+  if (state.phase === 'puzzleSelect' && /^[1-8]$/.test(key)) startPuzzle(Number(key) - 1);
 });
 window.addEventListener('keyup', (event) => {
   if (event.key === ' ') state.sweepHeld = false;
@@ -635,56 +812,84 @@ function setupShot(name) {
   state.zoom = 1;
   state.zoomTarget = 1;
   state.particles = [];
+  state.mode = 'ai';
+  state.ice = ICE_CONDITIONS[0];
+  state.commentary = '';
+  state.commentaryT = 0;
+  state.toast = null;
+  state.streak = { red: 0, blue: 0 };
   if (name === 'sweep') {
+    // Crazy Ice mid-slide: bumpers, frost, speed strip, on-fire trail,
+    // commentary ticker — the v3 feature stack in one frame.
+    state.mode = 'crazy';
+    state.end = 1;
+    state.ice = ICE_CONDITIONS[3]; // BIG CURL
     poseStone('blue', 0.42, SHEET.teeY + 0.28);
     poseStone('red', -0.55, SHEET.teeY - 0.62);
-    poseStone('blue', 0.12, SHEET.teeY - 3.05);
-    const thrown = poseStone('red', 0.35, SHEET.teeY - 5.4, true);
+    const thrown = poseStone('red', 0.35, SHEET.teeY - 4.6, true);
     thrown.moving = true;
     thrown.vy = 1.1;
     state.thrown = thrown;
     state.phase = 'slide';
     state.sweep = 0.95;
-    state.cameraY = SHEET.teeY - 4.4;
+    state.streak.red = 3;
+    state.cameraY = SHEET.teeY - 3.6;
     state.cameraTargetY = state.cameraY;
     state.lastSpeed = weightForDistance(SHEET.teeY);
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 46; i++) {
+      const flame = i < 26;
       state.particles.push({
-        x: thrown.x + (Math.random() - 0.5) * 0.7, y: thrown.y + 0.2 + Math.random() * 0.5,
-        vx: 0, vy: 0, life: 0.2, maxLife: 1, size: 2 + Math.random() * 3,
-        colour: 'rgba(255,255,255,0.9)',
+        x: thrown.x + (Math.random() - 0.5) * 0.7,
+        y: thrown.y + (flame ? -0.15 - Math.random() * 0.9 : 0.2 + Math.random() * 0.5),
+        vx: 0, vy: 0, life: 0.2, maxLife: 1, size: 2 + Math.random() * 3.4,
+        colour: flame ? ['#ff6b35', '#ffb703', '#ffd166'][i % 3] : 'rgba(255,255,255,0.9)',
       });
     }
     say('HARD! HARD! HARD!', 'Sweeping carries it farther — and straighter');
+    setCommentary('YOU: Off the bumper and in! A bank shot the skip drew up on a napkin!');
+    state.commentaryT = 99;
   } else if (name === 'cover') {
+    // Title menu over a dressed Crazy Ice sheet: five modes up front,
+    // bumpers and frost behind.
+    state.mode = 'crazy';
+    state.end = 1;
     poseStone('blue', 0.42, SHEET.teeY + 0.28);
     poseStone('red', -0.55, SHEET.teeY - 0.62);
     poseStone('blue', -1.15, SHEET.teeY + 0.85);
     poseStone('red', 0.95, SHEET.teeY - 1.25);
-    poseStone('blue', 0.12, SHEET.teeY - 3.05); // guard
     const thrown = poseStone('red', -0.18, SHEET.teeY - 2.15, true);
     thrown.moving = true;
     thrown.vy = 0.7;
     state.thrown = thrown;
-    state.phase = 'slide';
-    state.sweep = 0.9;
+    state.phase = 'title';
+    state.sweep = 0;
+    state.cameraY = SHEET.teeY - 2.6; // bumpers + frost peek around the menu
+    state.cameraTargetY = state.cameraY;
     state.lastSpeed = weightForDistance(SHEET.teeY);
-    say('END 2 — SWEEP! SWEEP!', 'Red draws for shot rock · hammer with you');
+    say('', '');
   } else if (name === 'aim') {
-    poseStone('blue', 0.3, SHEET.teeY + 0.2);
-    poseStone('red', -0.8, SHEET.teeY - 0.9);
+    // A Shot Puzzle at the hack: goal card, guard, curl preview.
+    state.mode = 'puzzles';
+    state.puzzleIndex = 1; // AROUND THE GUARD
+    state.puzzleLeft = 1;
+    state.puzzleStars = { 'clean-takeout': 3, 'around-guard': 2 };
+    const guard = poseStone('blue', 0, SHEET.teeY - 2.7);
+    guard.tag = 'guard';
+    poseStone('blue', 0.2, SHEET.teeY + 0.25);
     const stone = poseStone('red', 0, SHEET.hackY);
     state.thrown = stone;
     state.phase = 'aim';
-    state.cameraY = 2.0;
-    state.cameraTargetY = 2.0;
+    state.cameraY = SHEET.teeY - 3.0;
+    state.cameraTargetY = state.cameraY;
     state.zoom = 0.92;
     state.zoomTarget = 0.92;
     state.turn = 1;
-    state.aimAngle = -0.012;
-    state.charge = chargeForSpeed(weightForDistance(SHEET.teeY));
+    state.aimAngle = -0.014;
+    state.charge = chargeForSpeed(weightForDistance(SHEET.teeY, currentEnv().frictionScale));
     updateAim();
-    say('END 2 — YOU TO THROW', 'Mouse aims · Q/E turn · hold and release to throw');
+    say('AROUND THE GUARD — 1 STONE LEFT', PUZZLES[1].hint);
+    setCommentary(`PUZZLE 2: AROUND THE GUARD — ${PUZZLES[1].goal}`);
+    state.commentaryT = 99;
   } else if (name === 'end') {
     poseStone('red', 0.18, SHEET.teeY + 0.12);
     poseStone('red', -0.62, SHEET.teeY - 0.55);
@@ -712,8 +917,10 @@ function setupShot(name) {
 const shot = params.get('shot');
 if (shot) setupShot(shot);
 else {
-  // Title backdrop: a dressed house behind the menu.
+  // Title backdrop: a dressed Crazy Ice sheet behind the menu.
+  const keepMode = state.mode;
   setupShot('cover');
+  state.mode = keepMode;
   state.frozen = false;
   state.phase = 'title';
   state.sweep = 0;

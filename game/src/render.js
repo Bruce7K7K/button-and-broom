@@ -2,6 +2,7 @@
 // minimap and weight meter. Canvas 2D, no assets, works offline.
 import { SHEET, TEAMS, MATCH, MODES, DIFFICULTIES, CHALLENGE } from './config.js';
 import { weightForDistance } from './physics.js';
+import { PUZZLES, ACHIEVEMENTS, envFor } from './features.js';
 
 export const VIEW = { width: 1280, height: 720, scale: 104, centreX: 640 };
 
@@ -24,7 +25,7 @@ export function menuButtons(state) {
   const buttons = [];
   const modeIds = Object.keys(MODES);
   modeIds.forEach((id, i) => {
-    buttons.push({ action: 'mode', value: id, x: VIEW.centreX - 330 + i * 224, y: 356, w: 212, h: 58 });
+    buttons.push({ action: 'mode', value: id, x: VIEW.centreX - 514 + i * 208, y: 356, w: 196, h: 58 });
   });
   Object.keys(DIFFICULTIES).forEach((id, i) => {
     buttons.push({ action: 'difficulty', value: id, x: VIEW.centreX - 330 + i * 224, y: 448, w: 212, h: 46 });
@@ -41,6 +42,23 @@ export function bannerButton(state) {
   return { x: VIEW.centreX - 190, y: 452, w: 380, h: 62 };
 }
 
+// Puzzle select grid + result actions, shared with main.js hit-testing.
+export function puzzleButtons(state) {
+  if (state.phase === 'puzzleSelect') {
+    const buttons = PUZZLES.map((puzzle, i) => ({
+      action: 'puzzle', value: i,
+      x: VIEW.centreX - 512 + (i % 4) * 262, y: 196 + Math.floor(i / 4) * 196, w: 246, h: 176,
+    }));
+    buttons.push({ action: 'menu', x: VIEW.centreX - 170, y: 612, w: 340, h: 56 });
+    return buttons;
+  }
+  return [
+    { action: 'retry', x: VIEW.centreX - 510, y: 470, w: 320, h: 60 },
+    { action: 'nextPuzzle', x: VIEW.centreX - 160, y: 470, w: 320, h: 60 },
+    { action: 'puzzleList', x: VIEW.centreX + 190, y: 470, w: 320, h: 60 },
+  ];
+}
+
 function teamName(state, teamId) {
   if (state.mode === 'duo') return teamId === 'red' ? 'RED' : 'BLUE';
   if (state.mode === 'challenge') return 'YOU';
@@ -53,17 +71,23 @@ export function drawScene(ctx, state) {
   drawBrushTrail(ctx, state);
   if (state.phase === 'aim' || state.phase === 'charge') drawAimPreview(ctx, state);
   for (const stone of state.stones) if (!stone.out) drawStone(ctx, state, stone);
+  drawBumpers(ctx, state);
   if (state.thrown && !state.thrown.out && state.phase === 'slide') drawBrush(ctx, state);
   drawParticles(ctx, state);
-  if (state.phase !== 'title') {
+  if (state.phase !== 'title' && state.phase !== 'puzzleSelect') {
     if (state.mode === 'challenge') drawChallengeHud(ctx, state);
+    else if (state.mode === 'puzzles') drawPuzzleHud(ctx, state);
     else drawScoreboard(ctx, state);
     drawMinimap(ctx, state);
     drawWeightMeter(ctx, state);
   }
   drawMessage(ctx, state);
   drawControlsHint(ctx, state);
+  drawCommentary(ctx, state);
+  drawToast(ctx, state);
   if (state.phase === 'title') drawTitle(ctx, state);
+  if (state.phase === 'puzzleSelect') drawPuzzleSelect(ctx, state);
+  if (state.phase === 'puzzleResult') drawPuzzleResult(ctx, state);
   if (state.phase === 'endBanner' || state.phase === 'matchEnd') drawBanner(ctx, state);
   if (state.tutorial) drawTutorial(ctx, state);
   if (state.paused) drawPaused(ctx, state);
@@ -122,11 +146,129 @@ function drawSheet(ctx, state) {
   ctx.moveTo(VIEW.centreX, 0); ctx.lineTo(VIEW.centreX, VIEW.height);
   ctx.stroke();
 
+  // Ice-condition tint: matte white slow ice, glassy blue fast ice,
+  // violet sheen when the curl bites.
+  if (state.ice && state.ice.tint) {
+    ctx.fillStyle = state.ice.tint;
+    ctx.fillRect(left, 0, width, VIEW.height);
+  }
   drawLineAt(ctx, state, SHEET.hogY, '#d7263d', 10, 'HOG LINE');
   drawLineAt(ctx, state, SHEET.teeY, 'rgba(30,80,130,0.5)', 2, '');
   drawLineAt(ctx, state, SHEET.backY, 'rgba(30,80,130,0.65)', 4, 'BACK LINE');
   drawHouse(ctx, state);
   drawHack(ctx, state);
+  drawZones(ctx, state);
+}
+
+// Crazy Ice friction zones: glossy cyan speed strip with chevrons,
+// sparkly white frost that grabs the stone.
+function drawZones(ctx, state) {
+  const env = envFor(state.mode, state.end, state.ice);
+  for (const zone of env.zones) {
+    const a = worldToScreen(state, zone.x, zone.y + zone.h);
+    const b = worldToScreen(state, zone.x + zone.w, zone.y);
+    if (b.y < -20 || a.y > VIEW.height + 20) continue;
+    const w = b.x - a.x;
+    const h = b.y - a.y;
+    if (zone.type === 'boost') {
+      const grad = ctx.createLinearGradient(a.x, 0, b.x, 0);
+      grad.addColorStop(0, 'rgba(0,190,255,0.34)');
+      grad.addColorStop(0.5, 'rgba(140,240,255,0.55)');
+      grad.addColorStop(1, 'rgba(0,190,255,0.34)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(a.x, a.y, w, h);
+      ctx.strokeStyle = 'rgba(0,140,220,0.8)';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(a.x, a.y, w, h);
+      // Chevrons pointing up-sheet: this way is faster.
+      ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+      ctx.lineWidth = 5;
+      ctx.lineCap = 'round';
+      const rows = Math.max(1, Math.round(zone.h / 0.55));
+      for (let r = 0; r < rows; r++) {
+        const cy = a.y + (r + 0.5) * (h / rows);
+        for (let cx = a.x + 42; cx < b.x - 20; cx += 84) {
+          ctx.beginPath();
+          ctx.moveTo(cx - 16, cy + 9);
+          ctx.lineTo(cx, cy - 9);
+          ctx.lineTo(cx + 16, cy + 9);
+          ctx.stroke();
+        }
+      }
+    } else {
+      ctx.fillStyle = 'rgba(255,255,255,0.62)';
+      roundRect(ctx, a.x, a.y, w, h, 18);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(150,200,235,0.9)';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      // Frost sparkle, deterministic per patch.
+      ctx.fillStyle = 'rgba(120,190,240,0.8)';
+      for (let i = 0; i < 42; i++) {
+        const hash = Math.sin(i * 91.7 + zone.x * 37.3) * 24634.6;
+        const fx = a.x + (hash - Math.floor(hash)) * w;
+        const fy = a.y + ((hash * 3.7) % 1) * h;
+        ctx.beginPath();
+        ctx.arc(fx, fy, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.fillStyle = zone.type === 'boost' ? '#005f8f' : '#2c6ea8';
+    ctx.font = '900 17px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(zone.label, a.x + w / 2, a.y + h / 2 + 6);
+  }
+}
+
+// Crazy Ice bumpers: striped springy posts with a pulsing glow ring.
+function drawBumpers(ctx, state) {
+  const env = envFor(state.mode, state.end, state.ice);
+  for (const bumper of env.bumpers) {
+    const p = worldToScreen(state, bumper.x, bumper.y);
+    if (p.y < -60 || p.y > VIEW.height + 60) continue;
+    const r = bumper.r * scaleOf(state);
+    const pulse = 1 + Math.sin(state.time * 4 + bumper.x * 3) * 0.08;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y + 4, r * 1.28 * pulse, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255,150,0,0.30)';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(p.x + 3, p.y + 6, r, r * 0.9, 0, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(20,50,80,0.30)';
+    ctx.fill();
+    const grad = ctx.createRadialGradient(p.x - r * 0.35, p.y - r * 0.4, r * 0.15, p.x, p.y, r);
+    grad.addColorStop(0, '#ffd166');
+    grad.addColorStop(0.6, '#ff8500');
+    grad.addColorStop(1, '#d95d00');
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+    ctx.fillStyle = grad;
+    ctx.fill();
+    ctx.strokeStyle = '#8a3c00';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    // Hazard stripes + centre cap.
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.strokeStyle = 'rgba(60,30,0,0.55)';
+    ctx.lineWidth = r * 0.34;
+    for (let i = -2; i <= 2; i++) {
+      ctx.beginPath();
+      ctx.moveTo(p.x + i * r * 0.62 - r, p.y + r);
+      ctx.lineTo(p.x + i * r * 0.62 + r, p.y - r);
+      ctx.stroke();
+    }
+    ctx.restore();
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, r * 0.34, 0, Math.PI * 2);
+    ctx.fillStyle = '#fff3d6';
+    ctx.fill();
+    ctx.strokeStyle = '#8a3c00';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
 }
 
 function drawPebble(ctx, state, left, width) {
@@ -207,7 +349,7 @@ function drawControlsHint(ctx, state) {
   ctx.fillStyle = '#9fc3dd';
   ctx.font = '600 14px system-ui, sans-serif';
   ctx.textAlign = 'left';
-  ctx.fillText('Q/E turn · hold+release · wiggle sweep · P pause · H help', 44, VIEW.height - 30);
+  ctx.fillText('Q/E turn · hold+release · wiggle sweep · P pause', 44, VIEW.height - 30);
 }
 
 function drawChallengeHud(ctx, state) {
@@ -460,9 +602,16 @@ function drawScoreboard(ctx, state) {
   ctx.fillText(`END ${Math.min(state.end, state.endsTotal)} / ${state.endsTotal}`, 52, 168);
   ctx.fillStyle = '#9fc3dd';
   ctx.font = '700 14px system-ui, sans-serif';
-  ctx.fillText(state.mode === 'duo' ? '2 PLAYERS · LOCAL' : `VS AI · ${DIFFICULTIES[state.difficulty].label}`, 196, 168);
-  drawTeamRow(ctx, state, 'red', 196);
-  drawTeamRow(ctx, state, 'blue', 282);
+  ctx.fillText(state.mode === 'duo' ? '2 PLAYERS · LOCAL'
+    : state.mode === 'crazy' ? `CRAZY ICE · ${DIFFICULTIES[state.difficulty].label}`
+      : `VS AI · ${DIFFICULTIES[state.difficulty].label}`, 196, 168);
+  if (state.ice) {
+    ctx.fillStyle = '#7fd4ff';
+    ctx.font = '800 15px system-ui, sans-serif';
+    ctx.fillText(`ICE: ${state.ice.label}`, 52, 192);
+  }
+  drawTeamRow(ctx, state, 'red', 212);
+  drawTeamRow(ctx, state, 'blue', 292);
   // Per-end score table.
   const tableY = 372;
   ctx.font = '700 13px system-ui, sans-serif';
@@ -507,7 +656,11 @@ function drawTeamRow(ctx, state, teamId, y) {
     ctx.lineWidth = 2;
     ctx.stroke();
   }
-  if (state.turnTeam === teamId && state.phase !== 'title' && state.phase !== 'matchEnd') {
+  if (state.streak && state.streak[teamId] >= 2) {
+    ctx.fillStyle = '#ff8500';
+    ctx.font = '900 16px system-ui, sans-serif';
+    ctx.fillText(`ON FIRE x${state.streak[teamId]}`, 228, y + 54);
+  } else if (state.turnTeam === teamId && state.phase !== 'title' && state.phase !== 'matchEnd') {
     ctx.fillStyle = '#ffd166';
     ctx.font = '800 14px system-ui, sans-serif';
     ctx.fillText('THROWING', 238, y + 54);
@@ -561,6 +714,15 @@ function drawMinimap(ctx, state) {
     ctx.fill();
     ctx.strokeStyle = '#fff';
     ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+  for (const bumper of envFor(state.mode, state.end, state.ice).bumpers) {
+    ctx.beginPath();
+    ctx.arc(mapX(bumper.x), mapY(bumper.y), 5, 0, Math.PI * 2);
+    ctx.fillStyle = '#ff8500';
+    ctx.fill();
+    ctx.strokeStyle = '#8a3c00';
+    ctx.lineWidth = 1.5;
     ctx.stroke();
   }
   // Camera window marker.
@@ -634,7 +796,7 @@ function drawMessage(ctx, state) {
   }
 }
 
-function menuButton(ctx, button, label, sub, selected, accent = '#d7263d') {
+function menuButton(ctx, button, label, sub, selected, accent = '#d7263d', fontSize = 19) {
   ctx.fillStyle = selected ? accent : 'rgba(16,38,60,0.88)';
   roundRect(ctx, button.x, button.y, button.w, button.h, 14);
   ctx.fill();
@@ -642,13 +804,168 @@ function menuButton(ctx, button, label, sub, selected, accent = '#d7263d') {
   ctx.lineWidth = selected ? 3 : 2;
   ctx.stroke();
   ctx.fillStyle = '#ffffff';
-  ctx.font = '900 19px system-ui, sans-serif';
+  ctx.font = `900 ${fontSize}px system-ui, sans-serif`;
   ctx.textAlign = 'center';
   ctx.fillText(label, button.x + button.w / 2, button.y + (sub ? 27 : button.h / 2 + 7));
   if (sub) {
     ctx.fillStyle = selected ? '#ffe3e8' : '#9fc3dd';
     ctx.font = '600 13px system-ui, sans-serif';
     ctx.fillText(sub, button.x + button.w / 2, button.y + 47);
+  }
+}
+
+function drawPuzzleHud(ctx, state) {
+  const puzzle = PUZZLES[state.puzzleIndex];
+  panel(ctx, 28, 92, 300, 330);
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#ffd166';
+  ctx.font = '900 22px system-ui, sans-serif';
+  ctx.fillText('SHOT PUZZLES', 52, 132);
+  ctx.fillStyle = '#eef7fc';
+  ctx.font = '900 25px system-ui, sans-serif';
+  wrapText(ctx, `${state.puzzleIndex + 1}. ${puzzle.title}`, 52, 172, 252, 30);
+  ctx.fillStyle = '#ffd166';
+  ctx.font = '900 30px system-ui, sans-serif';
+  const earned = state.puzzleStars[puzzle.id] || 0;
+  ctx.fillText('★★★'.slice(0, earned) + '☆☆☆'.slice(0, 3 - earned), 52, 238);
+  ctx.fillStyle = '#cfe6f2';
+  ctx.font = '600 16px system-ui, sans-serif';
+  wrapText(ctx, puzzle.goal, 52, 272, 252, 22);
+  ctx.fillStyle = '#9fc3dd';
+  ctx.font = '700 15px system-ui, sans-serif';
+  wrapText(ctx, `Hint: ${puzzle.hint}`, 52, 340, 252, 21);
+  const total = PUZZLES.reduce((sum, p) => sum + (state.puzzleStars[p.id] || 0), 0);
+  ctx.fillStyle = '#ffd166';
+  ctx.font = '800 16px system-ui, sans-serif';
+  ctx.fillText(`Total stars ${total} / ${PUZZLES.length * 3}`, 52, 408);
+}
+
+// Broadcast lower-third: LIVE badge + the commentator's line.
+function drawCommentary(ctx, state) {
+  if (!state.commentary || state.commentaryT <= 0 || state.phase === 'title') return;
+  const alpha = Math.min(1, state.commentaryT / 0.8);
+  ctx.globalAlpha = alpha;
+  const x = 400;
+  const y = VIEW.height - 58;
+  const w = 660;
+  ctx.fillStyle = 'rgba(8,18,32,0.88)';
+  roundRect(ctx, x, y, w, 46, 12);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,209,102,0.5)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.fillStyle = '#d7263d';
+  roundRect(ctx, x + 10, y + 10, 58, 26, 7);
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 15px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('LIVE', x + 39, y + 28);
+  ctx.fillStyle = '#eef7fc';
+  ctx.font = '700 16px system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  // Shrink to fit one line; the ticker never wraps.
+  let text = state.commentary;
+  while (ctx.measureText(text).width > w - 92 && text.length > 10) text = text.slice(0, -2);
+  if (text !== state.commentary) text = `${text.trim()}…`;
+  ctx.fillText(text, x + 80, y + 29);
+  ctx.globalAlpha = 1;
+}
+
+// Achievement unlock toast, top centre-right.
+function drawToast(ctx, state) {
+  if (!state.toast) return;
+  const t = state.toast.t;
+  const slide = Math.min(1, (4.2 - t) / 0.35, t / 0.5);
+  const x = 648;
+  const y = 92 - (1 - slide) * 30;
+  ctx.globalAlpha = Math.max(0, Math.min(1, slide));
+  ctx.fillStyle = 'rgba(58,38,4,0.94)';
+  roundRect(ctx, x, y, 404, 74, 14);
+  ctx.fill();
+  ctx.strokeStyle = '#ffd166';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+  ctx.fillStyle = '#ffd166';
+  ctx.font = '900 15px system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('ACHIEVEMENT UNLOCKED', x + 22, y + 28);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 23px system-ui, sans-serif';
+  ctx.fillText(state.toast.label, x + 22, y + 56);
+  ctx.fillStyle = '#ffe3a3';
+  ctx.font = '600 14px system-ui, sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillText(state.toast.desc, x + 382, y + 28);
+  ctx.globalAlpha = 1;
+}
+
+function drawPuzzleSelect(ctx, state) {
+  ctx.fillStyle = 'rgba(8,18,32,0.62)';
+  ctx.fillRect(0, 0, VIEW.width, VIEW.height);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffd166';
+  ctx.font = '900 54px system-ui, sans-serif';
+  ctx.fillText('SHOT PUZZLES', VIEW.centreX, 104);
+  const total = PUZZLES.reduce((sum, p) => sum + (state.puzzleStars[p.id] || 0), 0);
+  ctx.fillStyle = '#eef7fc';
+  ctx.font = '700 21px system-ui, sans-serif';
+  ctx.fillText(`Eight endgames. One or two stones. ${total} / ${PUZZLES.length * 3} stars earned.`, VIEW.centreX, 142);
+  for (const button of puzzleButtons(state)) {
+    if (button.action === 'menu') {
+      menuButton(ctx, button, 'BACK TO MENU', '', false, '#1d6fd1');
+      continue;
+    }
+    const puzzle = PUZZLES[button.value];
+    const earned = state.puzzleStars[puzzle.id] || 0;
+    ctx.fillStyle = earned === 3 ? 'rgba(74,54,6,0.92)' : 'rgba(16,38,60,0.92)';
+    roundRect(ctx, button.x, button.y, button.w, button.h, 16);
+    ctx.fill();
+    ctx.strokeStyle = earned === 3 ? '#ffd166' : 'rgba(140,190,230,0.5)';
+    ctx.lineWidth = earned === 3 ? 3 : 2;
+    ctx.stroke();
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#9fc3dd';
+    ctx.font = '800 14px system-ui, sans-serif';
+    ctx.fillText(`PUZZLE ${button.value + 1} · ${puzzle.throws} STONE${puzzle.throws > 1 ? 'S' : ''}`, button.x + 18, button.y + 32);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '900 21px system-ui, sans-serif';
+    wrapText(ctx, puzzle.title, button.x + 18, button.y + 62, button.w - 36, 25);
+    ctx.fillStyle = '#cfe6f2';
+    ctx.font = '600 14px system-ui, sans-serif';
+    wrapText(ctx, puzzle.goal, button.x + 18, button.y + 104, button.w - 36, 19);
+    ctx.fillStyle = '#ffd166';
+    ctx.font = '900 26px system-ui, sans-serif';
+    ctx.fillText('★★★'.slice(0, earned) + '☆☆☆'.slice(0, 3 - earned), button.x + 18, button.y + button.h - 16);
+  }
+}
+
+function drawPuzzleResult(ctx, state) {
+  const puzzle = PUZZLES[state.puzzleIndex];
+  const result = state.puzzleResult || { stars: 0, verdict: '' };
+  ctx.fillStyle = 'rgba(8,18,32,0.52)';
+  ctx.fillRect(0, 0, VIEW.width, VIEW.height);
+  const t = Math.min(1, (state.bannerT || 0) / 0.45);
+  const ease = 1 + 2.2 * (t - 1) ** 3 + 1.2 * (t - 1) ** 2;
+  ctx.save();
+  ctx.translate(VIEW.centreX, 240);
+  ctx.scale(0.7 + 0.3 * ease, 0.7 + 0.3 * ease);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffd166';
+  ctx.font = '900 84px system-ui, sans-serif';
+  ctx.fillText('★★★'.slice(0, result.stars) + '☆☆☆'.slice(0, 3 - result.stars), 0, 0);
+  ctx.restore();
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 38px system-ui, sans-serif';
+  ctx.fillText(result.stars === 3 ? 'PERFECT!' : result.stars > 0 ? 'SOLVED!' : 'NOT THIS TIME', VIEW.centreX, 318);
+  panel(ctx, VIEW.centreX - 420, 342, 840, 92);
+  ctx.fillStyle = '#eef7fc';
+  ctx.font = '700 23px system-ui, sans-serif';
+  wrapTextCentred(ctx, `${puzzle.title} — ${result.verdict}`, VIEW.centreX, 382, 780, 30);
+  const labels = { retry: '↻  RETRY', nextPuzzle: 'NEXT PUZZLE  ▶', puzzleList: 'ALL PUZZLES' };
+  for (const button of puzzleButtons(state)) {
+    menuButton(ctx, button, labels[button.action], '', button.action === 'nextPuzzle');
   }
 }
 
@@ -665,25 +982,25 @@ function drawTitle(ctx, state) {
   ctx.font = '600 18px system-ui, sans-serif';
   ctx.fillStyle = '#cfe6f2';
   ctx.fillText('MOUSE aim · Q/E turn · HOLD + RELEASE throw · WIGGLE to sweep', VIEW.centreX, 206);
-  ctx.fillText('Draws, guards and take-outs · hammer throws last · hog-line rule enforced', VIEW.centreX, 234);
+  ctx.fillText('Five modes · fresh ice every end · live commentary · achievements to hunt', VIEW.centreX, 234);
 
   const buttons = menuButtons(state);
   ctx.textAlign = 'left';
   ctx.fillStyle = '#9fc3dd';
   ctx.font = '800 15px system-ui, sans-serif';
-  ctx.fillText('MODE', VIEW.centreX - 330, 344);
+  ctx.fillText('MODE  (keys 1-5)', VIEW.centreX - 514, 344);
   ctx.fillText('RIVAL DIFFICULTY', VIEW.centreX - 330, 438);
   ctx.fillText('ENDS:', VIEW.centreX + 28, 545);
   for (const button of buttons) {
     if (button.action === 'mode') {
-      menuButton(ctx, button, MODES[button.value].label, MODES[button.value].blurb, state.mode === button.value);
+      menuButton(ctx, button, MODES[button.value].label, MODES[button.value].blurb, state.mode === button.value, '#d7263d', 17);
     } else if (button.action === 'difficulty') {
-      const dimmed = state.mode !== 'ai';
+      const dimmed = state.mode !== 'ai' && state.mode !== 'crazy';
       ctx.globalAlpha = dimmed ? 0.45 : 1;
       menuButton(ctx, button, DIFFICULTIES[button.value].label, '', state.difficulty === button.value, '#1d6fd1');
       ctx.globalAlpha = 1;
     } else if (button.action === 'ends') {
-      const dimmed = state.mode === 'challenge';
+      const dimmed = state.mode === 'challenge' || state.mode === 'puzzles';
       ctx.globalAlpha = dimmed ? 0.45 : 1;
       menuButton(ctx, button, String(button.value), '', state.endsTotal === button.value, '#1d6fd1');
       ctx.globalAlpha = 1;
@@ -699,12 +1016,13 @@ function drawTitle(ctx, state) {
       ctx.restore();
     }
   }
-  if (state.bestChallenge > 0) {
-    ctx.fillStyle = '#ffd166';
-    ctx.font = '700 16px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(`Button Challenge best: ${state.bestChallenge}`, VIEW.centreX, 692);
-  }
+  const stars = PUZZLES.reduce((sum, p) => sum + ((state.puzzleStars || {})[p.id] || 0), 0);
+  const unlocked = ACHIEVEMENTS.filter((a) => (state.achievements || {})[a.id]).length;
+  ctx.fillStyle = '#ffd166';
+  ctx.font = '700 16px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(`Puzzle stars ${stars}/${PUZZLES.length * 3} · Achievements ${unlocked}/${ACHIEVEMENTS.length}`
+    + (state.bestChallenge > 0 ? ` · Button Challenge best ${state.bestChallenge}` : ''), VIEW.centreX, 692);
 }
 
 function drawBanner(ctx, state) {
