@@ -4,10 +4,13 @@ import { SHEET, CRAZY_LAYOUTS } from './config.js';
 import { distanceToButton, inHouse } from './physics.js';
 
 // The physics environment for a mode/end/ice-condition combination.
-export function envFor(mode, end, ice) {
+// `wear` (0..~0.1) is the ice getting keener as the match wears on:
+// pebble wears down, drag falls and the turn bites a little more.
+export function envFor(mode, end, ice, wear = 0) {
   const env = {
-    frictionScale: ice ? ice.frictionScale : 1,
-    curlScale: ice ? ice.curlScale : 1,
+    frictionScale: (ice ? ice.frictionScale : 1) * (1 - wear),
+    curlScale: (ice ? ice.curlScale : 1) * (1 + wear * 0.6),
+    wear,
     zones: [],
     bumpers: [],
   };
@@ -309,6 +312,93 @@ export function commentaryLine(facts, who, pick = Math.random) {
   const options = LINES[key];
   const line = options[Math.floor(pick() * options.length) % options.length];
   return `${who}: ${line}`;
+}
+
+// ---- real-match rules (v4) ------------------------------------------------
+// Free Guard Zone: for the first five stones of an end, an opponent
+// stone resting between the hog line and the tee line, outside the
+// house, may not be removed from play. No-tick: in the same window a
+// centre-line guard may not even be ticked off the centre line.
+// Penalty for both: the thrown stone is removed and the offended
+// stone(s) are restored to where they lay.
+export const FGZ_STONES = 5;
+
+export function inFreeGuardZone(stone) {
+  return !stone.out && stone.y > SHEET.hogY && stone.y < SHEET.teeY && !inHouse(stone);
+}
+
+export function onCentreLine(stone) {
+  return Math.abs(stone.x) <= SHEET.stoneRadius;
+}
+
+// `before` is a snapshot() taken at release; `stonesThrown` counts the
+// stone just thrown (1-based within the end).
+export function checkGuardViolation(before, stones, thrown, stonesThrown) {
+  if (stonesThrown > FGZ_STONES) return null;
+  const restored = [];
+  let type = null;
+  for (const s of stones) {
+    if (s === thrown || s.team === thrown.team) continue;
+    const was = before.get(s.id);
+    if (!was || was.out) continue;
+    const wasGuard = was.y > SHEET.hogY && was.y < SHEET.teeY
+      && Math.hypot(was.x, was.y - SHEET.teeY) > SHEET.houseRadius + SHEET.stoneRadius;
+    if (!wasGuard) continue;
+    if (s.out) {
+      restored.push(s.id);
+      type = 'fgz';
+    } else if (Math.abs(was.x) <= SHEET.stoneRadius && !onCentreLine(s)) {
+      restored.push(s.id);
+      if (!type) type = 'no-tick';
+    }
+  }
+  return restored.length ? { type, restored } : null;
+}
+
+export function applyGuardViolation(before, stones, thrown, violation) {
+  for (const s of stones) {
+    if (!violation.restored.includes(s.id)) continue;
+    const was = before.get(s.id);
+    s.x = was.x;
+    s.y = was.y;
+    s.vx = 0;
+    s.vy = 0;
+    s.moving = false;
+    s.out = false;
+  }
+  thrown.out = true;
+  thrown.moving = false;
+  thrown.vx = 0;
+  thrown.vy = 0;
+}
+
+// Weight calls a skip makes, by release speed against button weight
+// on the ice being played: draw weight dies in the house, hack weight
+// is a firm hit, board weight is a cannon to the back boards.
+export function weightRating(power, buttonWeight) {
+  const ratio = power / buttonWeight;
+  if (ratio < 0.8) return { id: 'hog', label: 'HOG WEIGHT' };
+  if (ratio < 0.93) return { id: 'guard', label: 'GUARD WEIGHT' };
+  if (ratio <= 1.04) return { id: 'draw', label: 'DRAW WEIGHT' };
+  if (ratio <= 1.14) return { id: 'hack', label: 'HACK WEIGHT' };
+  return { id: 'board', label: 'BOARD WEIGHT' };
+}
+
+// Split times the way broadcasters quote them: hack-to-hog is the
+// weight tell (quicker = heavier), hog-to-tee the finish.
+export function splitLine(split) {
+  if (!split || split.hog == null) return '';
+  const parts = [`split ${split.hog.toFixed(2)}s to the hog`];
+  if (split.tee != null) parts.push(`${split.tee.toFixed(2)}s hog-to-tee`);
+  return parts.join(', ');
+}
+
+// End outcome in skip's language: steal, blank, force, deuce.
+export function endOutcomeLine({ winner, points, hammerTeam, label }) {
+  if (!winner) return 'Blanked — the hammer stays, exactly as the skip drew it up.';
+  if (winner !== hammerTeam) return `A STEAL of ${points} without the hammer! ${label(winner)} pinches the end.`;
+  if (points >= 2) return `Deuce with the hammer — ${label(winner)} cash in for ${points}.`;
+  return `Forced to one. ${label(winner)} take the single and hand over the hammer.`;
 }
 
 // ---- achievements ---------------------------------------------------------

@@ -152,6 +152,20 @@ function drawSheet(ctx, state) {
     ctx.fillStyle = state.ice.tint;
     ctx.fillRect(left, 0, width, VIEW.height);
   }
+  // Free Guard Zone band: shaded while the five-stone rule is live.
+  if (['ai', 'crazy', 'duo'].includes(state.mode) && (state.stonesThrownInEnd || 0) < 5
+    && !['title', 'endBanner', 'matchEnd', 'puzzleSelect', 'puzzleResult'].includes(state.phase)) {
+    const top = worldToScreen(state, 0, SHEET.teeY).y;
+    const bottom = worldToScreen(state, 0, SHEET.hogY).y;
+    ctx.fillStyle = 'rgba(255,209,102,0.13)';
+    ctx.fillRect(left, top, width, bottom - top);
+    ctx.fillStyle = 'rgba(140,100,10,0.85)';
+    ctx.font = '800 12px system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    if (bottom > 90 && top < VIEW.height - 40) {
+      ctx.fillText(`FREE GUARD ZONE · ${5 - (state.stonesThrownInEnd || 0)} PROTECTED`, left + 10, Math.min(bottom - 8, VIEW.height - 70));
+    }
+  }
   drawLineAt(ctx, state, SHEET.hogY, '#d7263d', 10, 'HOG LINE');
   drawLineAt(ctx, state, SHEET.teeY, 'rgba(30,80,130,0.5)', 2, '');
   drawLineAt(ctx, state, SHEET.backY, 'rgba(30,80,130,0.65)', 4, 'BACK LINE');
@@ -488,7 +502,31 @@ function drawAimPreview(ctx, state) {
     ctx.font = '800 14px system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText('RESTS HERE', rest.x, rest.y - SHEET.stoneRadius * scaleOf(state) - 8);
+    drawSkipBroom(ctx, state, rest);
   }
+}
+
+// The skip's broom target: where the captain holds the brush for the
+// thrower to aim at, planted beside the projected resting spot.
+function drawSkipBroom(ctx, state, rest) {
+  const bx = rest.x + 34;
+  const by = rest.y - 6;
+  ctx.strokeStyle = '#7a4a21';
+  ctx.lineWidth = 5;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(bx, by);
+  ctx.lineTo(bx + 30, by - 62);
+  ctx.stroke();
+  ctx.fillStyle = '#ffb703';
+  roundRect(ctx, bx - 24, by - 8, 48, 15, 7);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(122,74,33,0.9)';
+  for (let i = -2; i <= 2; i++) ctx.fillRect(bx + i * 8 - 2, by + 5, 4, 8);
+  ctx.fillStyle = 'rgba(20,50,80,0.95)';
+  ctx.font = '800 12px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText("SKIP'S BROOM", bx + 14, by + 30);
 }
 
 function drawStone(ctx, state, stone) {

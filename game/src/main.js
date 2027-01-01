@@ -10,7 +10,7 @@
 import { SHEET, MATCH, MODES, DIFFICULTIES, CHALLENGE, ICE_CONDITIONS, otherTeam } from './config.js';
 import { makeStone, stepStones, previewPath, weightForDistance, distanceToButton, inHouse, speedOf } from './physics.js';
 import { chooseShot, makeRng } from './ai.js';
-import { PUZZLES, ACHIEVEMENTS, envFor, snapshot, analyseShot, commentaryLine } from './features.js';
+import { PUZZLES, ACHIEVEMENTS, envFor, snapshot, analyseShot, commentaryLine, checkGuardViolation, applyGuardViolation, weightRating, splitLine, endOutcomeLine } from './features.js';
 import { drawScene, VIEW, menuButtons, bannerButton, puzzleButtons } from './render.js';
 import { ensureAudio, stoneClick, releaseWhoosh, setSweepSound, setSlideSound, scoreChime, crowdCheer, uiClick } from './audio.js';
 
@@ -97,10 +97,17 @@ const state = {
   puzzleLeft: 0,
   puzzleResult: null, // { stars, verdict }
   beforeShot: null,
+  // v4: real-match rules — FGZ/no-tick window, splits, keener ice
+  stonesThrownInEnd: 0,
+  extraEnd: false,
+  wear: 0,
+  throwClock: 0,
+  split: null, // { hog, tee } seconds
+  lastWeight: '',
 };
 
 function currentEnv() {
-  return envFor(state.mode, state.end, state.ice);
+  return envFor(state.mode, state.end, state.ice, state.wear);
 }
 
 function setCommentary(text) {
@@ -178,6 +185,8 @@ function startMatch() {
   state.scores = { red: 0, blue: 0 };
   state.endScores = [];
   state.end = 1;
+  state.extraEnd = false;
+  state.wear = 0;
   state.hammer = 'red';
   state.paused = false;
   state.streak = { red: 0, blue: 0 };
@@ -196,13 +205,20 @@ function startMatch() {
 
 function startEnd() {
   state.stones = [];
+  state.stonesThrownInEnd = 0;
+  state.split = null;
+  // The ice gets keener as the match wears on, stacked on the
+  // end's condition: less drag, a touch more curl each end.
+  state.wear = Math.min(0.09, (state.end - 1) * 0.022);
   state.thrown = null;
   state.stonesLeft = { red: MATCH.stonesPerTeam, blue: MATCH.stonesPerTeam };
   state.turnTeam = otherTeam(state.hammer); // hammer throws last
   // Fresh ice every end, announced on the commentary ticker.
   state.ice = ICE_CONDITIONS[Math.floor(rng() * ICE_CONDITIONS.length)];
-  setCommentary(`ICE REPORT — END ${state.end}: ${state.ice.label}. ${state.ice.blurb}.`
-    + (state.mode === 'crazy' ? ' Bumpers and frost are live!' : ''));
+  setCommentary(`ICE REPORT — ${state.extraEnd ? 'EXTRA END' : `END ${state.end}`}: ${state.ice.label}. ${state.ice.blurb}.`
+    + (state.wear > 0.02 ? ' The ice is getting keener — everything runs a touch farther.' : '')
+    + (state.mode === 'crazy' ? ' Bumpers and frost are live!' : '')
+    + ' Five-stone free guard zone in force.');
   nextStone();
 }
 
@@ -382,6 +398,10 @@ function throwStone(angle, power, turn) {
   stone.touched = false;
   stone.bumperHits = 0;
   state.beforeShot = snapshot(state.stones);
+  state.stonesThrownInEnd++;
+  state.throwClock = 0;
+  state.split = { hog: null, tee: null };
+  state.lastWeight = weightRating(power, weightForDistance(SHEET.teeY, currentEnv().frictionScale)).label;
   if (state.mode === 'challenge') state.challengeLeft--;
   else if (state.mode === 'puzzles') state.puzzleLeft--;
   else state.stonesLeft[stone.team]--;
@@ -402,9 +422,23 @@ function finishStone() {
   const hogged = !stone.out && !stone.touched && stone.y < SHEET.hogY
     && state.mode !== 'challenge';
   if (hogged) stone.out = true;
+  // Free Guard Zone / no-tick: first five stones of a match end.
+  let violation = null;
+  if (state.beforeShot && ['ai', 'crazy', 'duo'].includes(state.mode)) {
+    violation = checkGuardViolation(state.beforeShot, state.stones, stone, state.stonesThrownInEnd);
+    if (violation) applyGuardViolation(state.beforeShot, state.stones, stone, violation);
+  }
   const facts = state.beforeShot ? analyseShot(state.beforeShot, state.stones, stone) : null;
-  if (facts) {
-    setCommentary(commentaryLine(facts, teamLabel(stone.team)));
+  if (violation) {
+    state.streak[stone.team] = 0;
+    setCommentary(violation.type === 'fgz'
+      ? `RULES! ${teamLabel(stone.team)} clear a free guard zone stone inside five — thrown stone removed, guard restored!`
+      : `NO-TICK! ${teamLabel(stone.team)} tick the centre guard off line inside five — stone removed, guard restored!`);
+    say(violation.type === 'fgz' ? 'FREE GUARD ZONE!' : 'NO-TICK RULE!',
+      'First five stones: guards are protected — your stone comes off.');
+  } else if (facts) {
+    const splits = splitLine(state.split);
+    setCommentary(`${commentaryLine(facts, teamLabel(stone.team))} [${state.lastWeight}${splits ? ` · ${splits}` : ''}]`);
     // Streaks: good/great builds the fire, poor puts it out.
     if (facts.grade === 'good' || facts.grade === 'great') {
       state.streak[stone.team]++;
@@ -476,6 +510,7 @@ function finishEnd() {
   state.cameraTargetY = SHEET.teeY - 0.6;
   state.zoomTarget = 1;
   const lastEnd = state.end >= state.endsTotal;
+  const hammerBefore = state.hammer;
   if (winner) {
     state.bannerTitle = state.mode === 'duo'
       ? `${teamLabel(winner)} TAKES ${points}!`
@@ -488,7 +523,7 @@ function finishEnd() {
   const scoreLine = state.mode === 'duo'
     ? `Red ${state.scores.red} — ${state.scores.blue} Blue`
     : `You ${state.scores.red} — ${state.scores.blue} Rival`;
-  state.bannerText = `End ${state.end} of ${state.endsTotal} · ${scoreLine}`
+  state.bannerText = `${state.extraEnd && state.end > state.endsTotal - 1 ? 'Extra end' : `End ${state.end} of ${state.endsTotal}`} · ${scoreLine}`
     + (winner ? ` · Hammer to ${teamLabel(state.hammer).toLowerCase()}` : ' · Hammer stays');
   state.message = '';
   state.subMessage = '';
@@ -499,20 +534,25 @@ function finishEnd() {
     const rivalInHouse = state.stones.some((s) => s.team !== winner && inHouse(s));
     if (!rivalInHouse) unlock('shutout');
   }
-  setCommentary(winner
-    ? `END ${state.end}: ${teamLabel(winner)} take ${points}. ${scoreLine}.`
-    : `END ${state.end}: blanked. ${scoreLine} — hammer stays put.`);
+  setCommentary(`END ${state.end}: ${endOutcomeLine({ winner, points, hammerTeam: hammerBefore, label: teamLabel })} ${scoreLine}.`);
   const humanWonEnd = winner === 'red' || state.mode === 'duo';
   scoreChime(humanWonEnd);
   if (winner && humanWonEnd) {
     crowdCheer(points >= 3);
     if (points >= 2) confetti();
   }
-  if (lastEnd) {
+  if (lastEnd && state.scores.red === state.scores.blue) {
+    // Tied after the last end: extra end decides it, hammer to the
+    // team that scored (or kept it on a blank), as in real curling.
+    state.extraEnd = true;
+    state.endsTotal++;
+    state.phase = 'endBanner';
+    state.bannerTitle = 'TIED — EXTRA END!';
+    state.bannerText = `${scoreLine} · One more end decides it · Hammer to ${teamLabel(state.hammer).toLowerCase()}`;
+    setCommentary(`All square at ${state.scores.red}-${state.scores.blue}. Extra end — winner takes the match!`);
+  } else if (lastEnd) {
     state.phase = 'matchEnd';
-    if (state.scores.red === state.scores.blue) {
-      state.bannerTitle = 'PEELED — A DRAW';
-    } else if (state.mode === 'duo') {
+    if (state.mode === 'duo') {
       state.bannerTitle = `${teamLabel(state.scores.red > state.scores.blue ? 'red' : 'blue')} WINS THE MATCH!`;
     } else {
       state.bannerTitle = state.scores.red > state.scores.blue ? 'YOU WIN THE MATCH!' : 'RIVAL WINS THE MATCH';
@@ -577,6 +617,8 @@ function update(dt) {
       const shot = chooseShot(
         state.stones.filter((s) => s !== state.thrown), 'blue', state.stonesLeft.blue, rng,
         DIFFICULTIES[state.difficulty], currentEnv(),
+        { hammer: state.hammer, stonesThrown: state.stonesThrownInEnd,
+          scoreDiff: state.scores.blue - state.scores.red, end: state.end, endsTotal: state.endsTotal },
       );
       say(`RIVAL CALLS: ${shot.call}`, '');
       throwStone(shot.angle, shot.power, shot.turn);
@@ -628,6 +670,13 @@ function update(dt) {
         if (strength > 0.45) state.shake = Math.min(1, strength);
         if (strength > 0.7) say('CRACK!', 'Granite on granite — that one moved.');
       }, env);
+    }
+    if (state.phase === 'slide') {
+      state.throwClock += dt;
+      if (state.split && state.split.hog == null && thrown.y >= SHEET.hogY) state.split.hog = state.throwClock;
+      if (state.split && state.split.hog != null && state.split.tee == null && thrown.y >= SHEET.teeY) {
+        state.split.tee = state.throwClock - state.split.hog;
+      }
     }
     if (state.phase === 'slide' && state.stones.every((s) => s.out || !s.moving)) {
       state.settleTimer += dt;
@@ -898,7 +947,9 @@ function setupShot(name) {
     state.phase = 'endBanner';
     state.bannerT = 1.2;
     state.bannerTitle = 'YOU TAKE 2!';
-    state.bannerText = 'End 2 of 5 · You 5 — 2 Rival · Hammer to rival';
+    state.bannerText = 'End 2 of 5 · You 5 — 2 Rival · Deuce with hammer';
+    setCommentary('END 2: Deuce with the hammer — YOU cash in for 2. [DRAW WEIGHT · split 3.42s to the hog]');
+    state.commentaryT = 99;
     state.scores = { red: 5, blue: 2 };
     state.stonesLeft = { red: 0, blue: 0 };
     state.message = '';

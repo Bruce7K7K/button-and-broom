@@ -17,18 +17,52 @@ function gauss(rng) {
 }
 
 // Choose a shot for `team`. Returns { angle, power, turn, call } where
-// call is the skip's shouted plan, shown on screen.
-export function chooseShot(stones, team, stonesLeft, rng, difficulty = DIFFICULTIES.club, env = null) {
+// call is the skip's shouted plan, shown on screen. `context` carries
+// match state for hammer tactics: { hammer, stonesThrown, scoreDiff,
+// end, endsTotal } — all optional, defaults keep the casual duel.
+export function chooseShot(stones, team, stonesLeft, rng, difficulty = DIFFICULTIES.club, env = null, context = {}) {
   const live = stones.filter((s) => !s.out);
-  const mine = live.filter((s) => s.team === team && inHouse(s));
+  const mine = live.filter((s) => s.team === team && inHouse(s))
+    .sort((a, b) => distanceToButton(a) - distanceToButton(b));
   const theirs = live.filter((s) => s.team !== team && inHouse(s));
   const shotRock = theirs.sort((a, b) => distanceToButton(a) - distanceToButton(b))[0];
   const iAmShot = mine.length > 0 && (!shotRock || distanceToButton(mine[0]) < distanceToButton(shotRock));
+  const counting = iAmShot
+    ? mine.filter((s) => !shotRock || distanceToButton(s) < distanceToButton(shotRock)).length
+    : 0;
+  const hasHammer = context.hammer === team;
+  const lastStone = stonesLeft <= 1;
+  // Free Guard Zone (first five stones): never call a hit that could
+  // clear an opponent guard — draw or guard instead, like a real skip.
+  const fgzActive = (context.stonesThrown || 0) < 5;
+  const oppGuard = live.some((s) => s.team !== team && s.y > SHEET.hogY
+    && s.y < SHEET.teeY && !inHouse(s));
 
   let target;
   let call;
   let takeout = false;
-  if (shotRock && !iAmShot && distanceToButton(shotRock) < 1.15 && rng() < difficulty.aggression) {
+  if (lastStone && hasHammer && counting === 1) {
+    // Hammer, lying one: draw for the deuce rather than settle.
+    target = { x: (rng() - 0.5) * 0.7, y: SHEET.teeY + 0.55 };
+    call = 'DRAW FOR TWO';
+  } else if (lastStone && hasHammer && !iAmShot && shotRock && counting === 0
+    && theirs.length === 1 && distanceToButton(shotRock) > 0.9) {
+    // Hammer, opponent lying one and open: blank it, keep the hammer.
+    target = { x: shotRock.x, y: shotRock.y };
+    call = 'BLANK IT — KEEP HAMMER';
+    takeout = true;
+  } else if (lastStone && !hasHammer && iAmShot) {
+    // No hammer, lying shot with the last stone: bury it for the steal.
+    target = { x: mine[0].x * 0.6, y: SHEET.teeY - 0.5 };
+    call = 'BURY IT — STEAL!';
+  } else if (!hasHammer && shotRock && !iAmShot && stonesLeft <= 2
+    && !(fgzActive && oppGuard)) {
+    // Without hammer, keep them to one: hit and roll out of trouble.
+    target = { x: shotRock.x, y: shotRock.y };
+    call = 'FORCE THEM TO ONE';
+    takeout = true;
+  } else if (shotRock && !iAmShot && distanceToButton(shotRock) < 1.15
+    && !(fgzActive && oppGuard) && rng() < difficulty.aggression) {
     target = { x: shotRock.x, y: shotRock.y };
     call = 'TAKE-OUT!';
     takeout = true;
