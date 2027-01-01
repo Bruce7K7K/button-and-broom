@@ -32,6 +32,13 @@ Matches run **3, 5 or 8 ends**, 4 stones per team per end. Settings, puzzle star
 
 ## Real curling rules, enforced
 
+- **Five-stone Free Guard Zone** — for the first five stones of an end, an opponent guard between the hog line and the tee line, outside the house, cannot be removed from play. Clear one and the thrown stone comes off and the guard is restored — the shaded FGZ band on the sheet counts the protected stones down. The rival skip respects it too.
+- **No-tick rule** — in the same window, a centre-line guard cannot even be ticked off the centre line. Same penalty: stone removed, guard restored.
+- **Hammer tactics** — the skip plays the hammer like a skip: draw for two when lying one with the last stone, blank to keep the hammer, bury it for the steal without it, force them to one. The commentary calls steals, blanks, forces and deuces by name.
+- **Extra end** — tied after the last end? One more end decides it, hammer to the team that earned it. No draws.
+- **Skip's broom target** — the captain's brush is planted beside your projected resting spot while you aim, the way a real skip gives you a line.
+- **Split times & weight calls** — every throw is timed hack-to-hog and hog-to-tee and rated the way skips call weight: **HOG / GUARD / DRAW / HACK / BOARD WEIGHT**, quoted in the commentary.
+- **Keener ice** — the pebble wears as the match goes on: each end the ice runs a touch farther and curls a touch more, stacked on the end's ice condition and announced in the ice report.
 - **Hammer throws last** — and winning an end means giving the hammer up. Blank an end to keep it.
 - **Hog-line rule** — a stone that never crosses the far hog line and touches nothing is removed. ("HOGGED!")
 - **Closest stone scores** — one point per stone closer than the opponent's best; only one team scores per end.
@@ -73,7 +80,7 @@ Plain Canvas 2D + ES modules, no dependencies, no build step. The sheet is model
 - **Rendering** (`game/src/render.js`) — everything drawn procedurally: granite speckle, rotating handles, brush animation, minimap with camera window, particles, tutorial overlay.
 - **Audio** (`game/src/audio.js`) — oscillators and filtered noise only.
 
-Self-checks (button weight, curl, sweep, take-out, preview accuracy, AI spread, ice conditions, speed-strip/frost zones, bumper banks, puzzle judges, commentary analysis):
+Self-checks (button weight, curl, sweep, take-out, preview accuracy, AI spread, ice conditions, speed-strip/frost zones, bumper banks, puzzle judges, commentary analysis, FGZ/no-tick violations and restoration, weight ratings, split times, end outcomes, keener ice, AI hammer tactics):
 
 ```sh
 node tests/physics.test.mjs
