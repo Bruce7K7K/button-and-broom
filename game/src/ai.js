@@ -1,6 +1,6 @@
 // The rival skip: reads the house, picks draw / guard / take-out, and
 // throws with human-sized error so ends stay winnable.
-import { SHEET } from './config.js';
+import { SHEET, DIFFICULTIES } from './config.js';
 import { distanceToButton, inHouse, previewPath, weightForDistance } from './physics.js';
 
 // Deterministic little RNG so screenshot scenes and replays are stable.
@@ -18,7 +18,7 @@ function gauss(rng) {
 
 // Choose a shot for `team`. Returns { angle, power, turn, call } where
 // call is the skip's shouted plan, shown on screen.
-export function chooseShot(stones, team, stonesLeft, rng) {
+export function chooseShot(stones, team, stonesLeft, rng, difficulty = DIFFICULTIES.club) {
   const live = stones.filter((s) => !s.out);
   const mine = live.filter((s) => s.team === team && inHouse(s));
   const theirs = live.filter((s) => s.team !== team && inHouse(s));
@@ -28,11 +28,11 @@ export function chooseShot(stones, team, stonesLeft, rng) {
   let target;
   let call;
   let takeout = false;
-  if (shotRock && !iAmShot && distanceToButton(shotRock) < 1.15 && rng() < 0.82) {
+  if (shotRock && !iAmShot && distanceToButton(shotRock) < 1.15 && rng() < difficulty.aggression) {
     target = { x: shotRock.x, y: shotRock.y };
     call = 'TAKE-OUT!';
     takeout = true;
-  } else if (iAmShot && stonesLeft > 1 && rng() < 0.55) {
+  } else if (iAmShot && stonesLeft > 1 && rng() < 0.25 + difficulty.aggression * 0.4) {
     target = { x: mine[0].x * 0.7, y: SHEET.teeY - 3.1 }; // guard in front
     call = 'GUARD UP';
   } else if (mine.length >= 2 && rng() < 0.4) {
@@ -53,8 +53,8 @@ export function chooseShot(stones, team, stonesLeft, rng) {
   const angle = Math.atan2(aimX, target.y - SHEET.hackY);
 
   // Human error: line and weight both wander a little.
-  const finalAngle = angle + gauss(rng) * 0.009;
-  const finalPower = power * (1 + gauss(rng) * 0.04);
+  const finalAngle = angle + gauss(rng) * 0.009 * difficulty.errorScale;
+  const finalPower = power * (1 + gauss(rng) * 0.04 * difficulty.errorScale);
   return { angle: finalAngle, power: finalPower, turn, call };
 }
 

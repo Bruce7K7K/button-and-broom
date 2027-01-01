@@ -1,15 +1,50 @@
 // All drawing: the sheet from above, stones, brush trail, scoreboard,
 // minimap and weight meter. Canvas 2D, no assets, works offline.
-import { SHEET, TEAMS, MATCH } from './config.js';
+import { SHEET, TEAMS, MATCH, MODES, DIFFICULTIES, CHALLENGE } from './config.js';
 import { weightForDistance } from './physics.js';
 
 export const VIEW = { width: 1280, height: 720, scale: 104, centreX: 640 };
 
 export function worldToScreen(state, x, y) {
+  const scale = VIEW.scale * (state.zoom || 1);
+  const shakeX = state.shake ? Math.sin(state.time * 90) * state.shake * 5 : 0;
+  const shakeY = state.shake ? Math.cos(state.time * 110) * state.shake * 4 : 0;
   return {
-    x: VIEW.centreX + x * VIEW.scale,
-    y: VIEW.height * 0.62 - (y - state.cameraY) * VIEW.scale,
+    x: VIEW.centreX + x * scale + shakeX,
+    y: VIEW.height * 0.62 - (y - state.cameraY) * scale + shakeY,
   };
+}
+
+export function scaleOf(state) {
+  return VIEW.scale * (state.zoom || 1);
+}
+
+// Title-menu layout, shared with main.js hit-testing.
+export function menuButtons(state) {
+  const buttons = [];
+  const modeIds = Object.keys(MODES);
+  modeIds.forEach((id, i) => {
+    buttons.push({ action: 'mode', value: id, x: VIEW.centreX - 330 + i * 224, y: 356, w: 212, h: 58 });
+  });
+  Object.keys(DIFFICULTIES).forEach((id, i) => {
+    buttons.push({ action: 'difficulty', value: id, x: VIEW.centreX - 330 + i * 224, y: 448, w: 212, h: 46 });
+  });
+  MATCH.endOptions.forEach((ends, i) => {
+    buttons.push({ action: 'ends', value: ends, x: VIEW.centreX + 92 + i * 82, y: 516, w: 72, h: 46 });
+  });
+  buttons.push({ action: 'tutorial', x: VIEW.centreX - 330, y: 516, w: 212, h: 46 });
+  buttons.push({ action: 'play', x: VIEW.centreX - 170, y: 592, w: 340, h: 66 });
+  return buttons;
+}
+
+export function bannerButton(state) {
+  return { x: VIEW.centreX - 190, y: 452, w: 380, h: 62 };
+}
+
+function teamName(state, teamId) {
+  if (state.mode === 'duo') return teamId === 'red' ? 'RED' : 'BLUE';
+  if (state.mode === 'challenge') return 'YOU';
+  return TEAMS[teamId].name;
 }
 
 export function drawScene(ctx, state) {
@@ -19,12 +54,19 @@ export function drawScene(ctx, state) {
   if (state.phase === 'aim' || state.phase === 'charge') drawAimPreview(ctx, state);
   for (const stone of state.stones) if (!stone.out) drawStone(ctx, state, stone);
   if (state.thrown && !state.thrown.out && state.phase === 'slide') drawBrush(ctx, state);
-  drawScoreboard(ctx, state);
-  drawMinimap(ctx, state);
-  drawWeightMeter(ctx, state);
+  drawParticles(ctx, state);
+  if (state.phase !== 'title') {
+    if (state.mode === 'challenge') drawChallengeHud(ctx, state);
+    else drawScoreboard(ctx, state);
+    drawMinimap(ctx, state);
+    drawWeightMeter(ctx, state);
+  }
   drawMessage(ctx, state);
+  drawControlsHint(ctx, state);
   if (state.phase === 'title') drawTitle(ctx, state);
   if (state.phase === 'endBanner' || state.phase === 'matchEnd') drawBanner(ctx, state);
+  if (state.tutorial) drawTutorial(ctx, state);
+  if (state.paused) drawPaused(ctx, state);
 }
 
 function drawArena(ctx) {
@@ -39,15 +81,26 @@ function drawArena(ctx) {
   ctx.fillRect(0, 0, VIEW.width, 64);
   ctx.fillStyle = '#1d3a57';
   ctx.fillRect(0, 64, VIEW.width, 6);
+  // Crowd: rows of soft dots above the boards.
+  for (let row = 0; row < 3; row++) {
+    for (let col = 0; col < 90; col++) {
+      const hash = Math.sin(row * 91.7 + col * 47.3) * 24634.6;
+      const f = hash - Math.floor(hash);
+      ctx.fillStyle = `rgba(${190 + f * 60},${170 + f * 50},${150 + f * 60},${0.16 + f * 0.2})`;
+      ctx.beginPath();
+      ctx.arc(12 + col * 14.2 + f * 5, 14 + row * 18 + f * 4, 3.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
 }
 
-function sheetLeft() {
-  return VIEW.centreX - SHEET.halfWidth * VIEW.scale;
+function sheetLeft(state) {
+  return VIEW.centreX - SHEET.halfWidth * scaleOf(state || {});
 }
 
 function drawSheet(ctx, state) {
-  const left = sheetLeft();
-  const width = SHEET.halfWidth * 2 * VIEW.scale;
+  const left = sheetLeft(state);
+  const width = SHEET.halfWidth * 2 * scaleOf(state);
   const ice = ctx.createLinearGradient(left, 0, left + width, 0);
   ice.addColorStop(0, '#cfe6f2');
   ice.addColorStop(0.5, '#eef7fc');
@@ -55,6 +108,7 @@ function drawSheet(ctx, state) {
   ctx.fillStyle = ice;
   ctx.fillRect(left, 0, width, VIEW.height);
   drawPebble(ctx, state, left, width);
+  drawIceWear(ctx, state, left, width);
   // Side lines and centre line.
   ctx.strokeStyle = 'rgba(30,80,130,0.55)';
   ctx.lineWidth = 3;
@@ -79,14 +133,14 @@ function drawPebble(ctx, state, left, width) {
   // Deterministic pebble speckle so the ice texture scrolls with the camera.
   ctx.fillStyle = 'rgba(120,170,205,0.20)';
   const step = 26;
-  const startRow = Math.floor((state.cameraY * VIEW.scale) / step) - 16;
+  const startRow = Math.floor((state.cameraY * scaleOf(state)) / step) - 16;
   for (let row = startRow; row < startRow + 34; row++) {
     for (let col = 0; col < width / step; col++) {
       const hash = Math.sin(row * 127.1 + col * 311.7) * 43758.5453;
       const jx = (hash - Math.floor(hash)) * step;
       const jy = ((hash * 7) % 1) * step;
       const sx = left + col * step + jx;
-      const sy = VIEW.height * 0.62 - (row * step / VIEW.scale - state.cameraY) * VIEW.scale + jy;
+      const sy = VIEW.height * 0.62 - (row * step / scaleOf(state) - state.cameraY) * scaleOf(state) + jy;
       if (sy < -4 || sy > VIEW.height + 4) continue;
       ctx.beginPath();
       ctx.arc(sx, sy, 1.6, 0, Math.PI * 2);
@@ -95,16 +149,121 @@ function drawPebble(ctx, state, left, width) {
   }
 }
 
+// Skate scratches, old brush lanes and a moving sheen: the ice looks used.
+function drawIceWear(ctx, state, left, width) {
+  const scale = scaleOf(state);
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 46; i++) {
+    const hash = Math.sin(i * 173.3) * 43758.5;
+    const f = hash - Math.floor(hash);
+    const worldY = ((i * 1.37 + f * 2) % 22) - 1;
+    const p = worldToScreen(state, (f - 0.5) * 4.2, worldY);
+    if (p.y < -30 || p.y > VIEW.height + 30) continue;
+    ctx.strokeStyle = `rgba(255,255,255,${0.10 + f * 0.14})`;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(p.x, p.y);
+    ctx.quadraticCurveTo(p.x + (f - 0.5) * 60, p.y - 40 - f * 50, p.x + (f - 0.5) * 110, p.y - 90 - f * 70);
+    ctx.stroke();
+  }
+  // Arena light reflecting down the middle of the sheet.
+  const sheen = ctx.createLinearGradient(left, 0, left + width, 0);
+  sheen.addColorStop(0, 'rgba(255,255,255,0)');
+  sheen.addColorStop(0.42, 'rgba(255,255,255,0.10)');
+  sheen.addColorStop(0.55, 'rgba(255,244,214,0.16)');
+  sheen.addColorStop(0.68, 'rgba(255,255,255,0.06)');
+  sheen.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = sheen;
+  ctx.fillRect(left, 0, width, VIEW.height);
+  void scale;
+}
+
+function drawParticles(ctx, state) {
+  for (const p of state.particles || []) {
+    const s = worldToScreen(state, p.x, p.y);
+    const alpha = Math.max(0, 1 - p.life / p.maxLife);
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = p.colour;
+    if (p.confetti) {
+      ctx.save();
+      ctx.translate(s.x, s.y);
+      ctx.rotate(state.time * 5 + (p.spin || 0));
+      ctx.fillRect(-p.size / 2, -p.size / 4, p.size, p.size / 2);
+      ctx.restore();
+    } else {
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, p.size, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawControlsHint(ctx, state) {
+  if (state.phase === 'title') return;
+  ctx.fillStyle = 'rgba(10,24,40,0.66)';
+  roundRect(ctx, 28, VIEW.height - 52, 356, 34, 10);
+  ctx.fill();
+  ctx.fillStyle = '#9fc3dd';
+  ctx.font = '600 14px system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('Q/E turn · hold+release · wiggle sweep · P pause · H help', 44, VIEW.height - 30);
+}
+
+function drawChallengeHud(ctx, state) {
+  panel(ctx, 28, 92, 300, 330);
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#ffd166';
+  ctx.font = '900 25px system-ui, sans-serif';
+  ctx.fillText('BUTTON CHALLENGE', 52, 136);
+  ctx.fillStyle = '#eef7fc';
+  ctx.font = '900 54px system-ui, sans-serif';
+  ctx.fillText(String(state.challengeScore), 52, 205);
+  ctx.fillStyle = '#9fc3dd';
+  ctx.font = '700 16px system-ui, sans-serif';
+  ctx.fillText(`best ${state.bestChallenge} · ${state.challengeLeft} stones left`, 52, 234);
+  ctx.font = '600 16px system-ui, sans-serif';
+  const rows = [['ON THE BUTTON ≤0.30 m', '100'], ['FOUR-FOOT ≤0.61 m', '50'], ['EIGHT-FOOT ≤1.22 m', '25'], ['IN THE HOUSE', '10']];
+  rows.forEach(([label, pts], i) => {
+    ctx.fillStyle = '#cfe6f2';
+    ctx.fillText(label, 52, 282 + i * 34);
+    ctx.fillStyle = '#ffd166';
+    ctx.textAlign = 'right';
+    ctx.fillText(pts, 304, 282 + i * 34);
+    ctx.textAlign = 'left';
+  });
+  if (state.challengeLast) {
+    ctx.fillStyle = '#7fc8a9';
+    ctx.font = '700 15px system-ui, sans-serif';
+    wrapText(ctx, state.challengeLast, 52, 428 - 34, 252, 20);
+  }
+}
+
+function wrapText(ctx, text, x, y, maxWidth, lineHeight) {
+  const words = text.split(' ');
+  let line = '';
+  let yy = y;
+  for (const word of words) {
+    const test = line ? `${line} ${word}` : word;
+    if (ctx.measureText(test).width > maxWidth && line) {
+      ctx.fillText(line, x, yy);
+      line = word;
+      yy += lineHeight;
+    } else line = test;
+  }
+  if (line) ctx.fillText(line, x, yy);
+}
+
 function drawLineAt(ctx, state, worldY, colour, thickness, label) {
   const p = worldToScreen(state, 0, worldY);
   if (p.y < -30 || p.y > VIEW.height + 30) return;
   ctx.fillStyle = colour;
-  ctx.fillRect(sheetLeft(), p.y - thickness / 2, SHEET.halfWidth * 2 * VIEW.scale, thickness);
+  ctx.fillRect(sheetLeft(state), p.y - thickness / 2, SHEET.halfWidth * 2 * scaleOf(state), thickness);
   if (label) {
     ctx.fillStyle = 'rgba(20,50,80,0.75)';
     ctx.font = '700 13px system-ui, sans-serif';
     ctx.textAlign = 'left';
-    ctx.fillText(label, sheetLeft() + 10, p.y - thickness / 2 - 6);
+    ctx.fillText(label, sheetLeft(state) + 10, p.y - thickness / 2 - 6);
   }
 }
 
@@ -119,7 +278,7 @@ function drawHouse(ctx, state) {
   ];
   for (const [radius, colour] of rings) {
     ctx.beginPath();
-    ctx.arc(c.x, c.y, radius * VIEW.scale, 0, Math.PI * 2);
+    ctx.arc(c.x, c.y, radius * scaleOf(state), 0, Math.PI * 2);
     ctx.fillStyle = colour;
     ctx.fill();
     ctx.strokeStyle = 'rgba(20,50,80,0.35)';
@@ -129,7 +288,7 @@ function drawHouse(ctx, state) {
   ctx.fillStyle = 'rgba(20,50,80,0.8)';
   ctx.font = '800 15px system-ui, sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText('BUTTON', c.x, c.y - SHEET.houseRadius * VIEW.scale - 12);
+  ctx.fillText('BUTTON', c.x, c.y - SHEET.houseRadius * scaleOf(state) - 12);
 }
 
 function drawHack(ctx, state) {
@@ -156,7 +315,7 @@ function drawBrushTrail(ctx, state) {
       ctx.strokeStyle = swept > 0.25
         ? `rgba(255,255,255,${0.45 + swept * 0.5})`
         : 'rgba(170,210,235,0.5)';
-      ctx.lineWidth = SHEET.stoneRadius * 2 * VIEW.scale * (0.85 + swept * 0.75);
+      ctx.lineWidth = SHEET.stoneRadius * 2 * scaleOf(state) * (0.85 + swept * 0.75);
       ctx.beginPath();
       ctx.moveTo(a.x, a.y);
       ctx.lineTo(b.x, b.y);
@@ -181,19 +340,19 @@ function drawAimPreview(ctx, state) {
     ctx.strokeStyle = 'rgba(215,38,61,0.9)';
     ctx.lineWidth = 3;
     ctx.beginPath();
-    ctx.arc(rest.x, rest.y, SHEET.stoneRadius * VIEW.scale, 0, Math.PI * 2);
+    ctx.arc(rest.x, rest.y, SHEET.stoneRadius * scaleOf(state), 0, Math.PI * 2);
     ctx.stroke();
     ctx.fillStyle = 'rgba(140,20,40,0.95)';
     ctx.font = '800 14px system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('RESTS HERE', rest.x, rest.y - SHEET.stoneRadius * VIEW.scale - 8);
+    ctx.fillText('RESTS HERE', rest.x, rest.y - SHEET.stoneRadius * scaleOf(state) - 8);
   }
 }
 
 function drawStone(ctx, state, stone) {
   const p = worldToScreen(state, stone.x, stone.y);
   if (p.y < -50 || p.y > VIEW.height + 50) return;
-  const r = SHEET.stoneRadius * VIEW.scale;
+  const r = SHEET.stoneRadius * scaleOf(state);
   const team = TEAMS[stone.team];
   ctx.beginPath();
   ctx.ellipse(p.x + 3, p.y + 5, r, r * 0.92, 0, 0, Math.PI * 2);
@@ -298,13 +457,27 @@ function drawScoreboard(ctx, state) {
   ctx.fillText('BUTTON & BROOM', 52, 136);
   ctx.fillStyle = '#cfe6f2';
   ctx.font = '800 19px system-ui, sans-serif';
-  ctx.fillText(`END ${Math.min(state.end, MATCH.ends)} / ${MATCH.ends}`, 52, 168);
+  ctx.fillText(`END ${Math.min(state.end, state.endsTotal)} / ${state.endsTotal}`, 52, 168);
+  ctx.fillStyle = '#9fc3dd';
+  ctx.font = '700 14px system-ui, sans-serif';
+  ctx.fillText(state.mode === 'duo' ? '2 PLAYERS · LOCAL' : `VS AI · ${DIFFICULTIES[state.difficulty].label}`, 196, 168);
   drawTeamRow(ctx, state, 'red', 196);
   drawTeamRow(ctx, state, 'blue', 282);
+  // Per-end score table.
+  const tableY = 372;
+  ctx.font = '700 13px system-ui, sans-serif';
   ctx.fillStyle = '#9fc3dd';
-  ctx.font = '600 15px system-ui, sans-serif';
-  ctx.fillText('Hammer throws last —', 52, 372);
-  ctx.fillText('win the end, give it up.', 52, 394);
+  ctx.fillText('END', 52, tableY);
+  for (let e = 0; e < state.endsTotal; e++) {
+    const x = 96 + e * 26;
+    ctx.fillStyle = e + 1 === state.end ? '#ffd166' : '#9fc3dd';
+    ctx.fillText(String(e + 1), x, tableY);
+    const rec = state.endScores[e];
+    ctx.fillStyle = '#ff8fa0';
+    ctx.fillText(rec ? String(rec.red) : '·', x, tableY + 20);
+    ctx.fillStyle = '#8fc3ff';
+    ctx.fillText(rec ? String(rec.blue) : '·', x, tableY + 40);
+  }
 }
 
 function drawTeamRow(ctx, state, teamId, y) {
@@ -318,7 +491,7 @@ function drawTeamRow(ctx, state, teamId, y) {
   ctx.stroke();
   ctx.fillStyle = '#eef7fc';
   ctx.font = '900 23px system-ui, sans-serif';
-  ctx.fillText(team.name, 102, y + 17);
+  ctx.fillText(teamName(state, teamId), 102, y + 17);
   ctx.font = '900 44px system-ui, sans-serif';
   ctx.textAlign = 'right';
   ctx.fillText(String(state.scores[teamId]), 304, y + 20);
@@ -461,45 +634,179 @@ function drawMessage(ctx, state) {
   }
 }
 
+function menuButton(ctx, button, label, sub, selected, accent = '#d7263d') {
+  ctx.fillStyle = selected ? accent : 'rgba(16,38,60,0.88)';
+  roundRect(ctx, button.x, button.y, button.w, button.h, 14);
+  ctx.fill();
+  ctx.strokeStyle = selected ? '#ffd166' : 'rgba(140,190,230,0.45)';
+  ctx.lineWidth = selected ? 3 : 2;
+  ctx.stroke();
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 19px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(label, button.x + button.w / 2, button.y + (sub ? 27 : button.h / 2 + 7));
+  if (sub) {
+    ctx.fillStyle = selected ? '#ffe3e8' : '#9fc3dd';
+    ctx.font = '600 13px system-ui, sans-serif';
+    ctx.fillText(sub, button.x + button.w / 2, button.y + 47);
+  }
+}
+
 function drawTitle(ctx, state) {
-  ctx.fillStyle = 'rgba(8,18,32,0.55)';
+  ctx.fillStyle = 'rgba(8,18,32,0.58)';
   ctx.fillRect(0, 0, VIEW.width, VIEW.height);
   ctx.textAlign = 'center';
   ctx.fillStyle = '#ffd166';
-  ctx.font = '900 76px system-ui, sans-serif';
-  ctx.fillText('BUTTON & BROOM', VIEW.centreX, 190);
+  ctx.font = '900 72px system-ui, sans-serif';
+  ctx.fillText('BUTTON & BROOM', VIEW.centreX, 128);
   ctx.fillStyle = '#eef7fc';
-  ctx.font = '700 24px system-ui, sans-serif';
-  ctx.fillText('A three-end curling duel. Out-draw, out-hit, out-sweep the rival skip.', VIEW.centreX, 236);
-  const lines = [
-    'MOUSE — aim the line      Q / E — choose the turn (curl)',
-    'HOLD + RELEASE — set the weight and throw',
-    'While it slides: WIGGLE THE MOUSE to sweep — sweeping carries it farther and straighter',
-    'Closest stone scores. Hammer throws last. Win more ends, win the match.',
-  ];
-  ctx.font = '600 20px system-ui, sans-serif';
-  lines.forEach((line, i) => ctx.fillText(line, VIEW.centreX, 320 + i * 38));
-  ctx.fillStyle = '#d7263d';
-  roundRect(ctx, VIEW.centreX - 170, 512, 340, 68, 18);
-  ctx.fill();
-  ctx.fillStyle = '#fff';
-  ctx.font = '900 30px system-ui, sans-serif';
-  ctx.fillText('CLICK TO PLAY', VIEW.centreX, 556);
+  ctx.font = '700 23px system-ui, sans-serif';
+  ctx.fillText('Aim it. Curl it. Sweep it home. Closest stone to the button scores.', VIEW.centreX, 168);
+  ctx.font = '600 18px system-ui, sans-serif';
+  ctx.fillStyle = '#cfe6f2';
+  ctx.fillText('MOUSE aim · Q/E turn · HOLD + RELEASE throw · WIGGLE to sweep', VIEW.centreX, 206);
+  ctx.fillText('Draws, guards and take-outs · hammer throws last · hog-line rule enforced', VIEW.centreX, 234);
+
+  const buttons = menuButtons(state);
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#9fc3dd';
+  ctx.font = '800 15px system-ui, sans-serif';
+  ctx.fillText('MODE', VIEW.centreX - 330, 344);
+  ctx.fillText('RIVAL DIFFICULTY', VIEW.centreX - 330, 438);
+  ctx.fillText('ENDS:', VIEW.centreX + 28, 545);
+  for (const button of buttons) {
+    if (button.action === 'mode') {
+      menuButton(ctx, button, MODES[button.value].label, MODES[button.value].blurb, state.mode === button.value);
+    } else if (button.action === 'difficulty') {
+      const dimmed = state.mode !== 'ai';
+      ctx.globalAlpha = dimmed ? 0.45 : 1;
+      menuButton(ctx, button, DIFFICULTIES[button.value].label, '', state.difficulty === button.value, '#1d6fd1');
+      ctx.globalAlpha = 1;
+    } else if (button.action === 'ends') {
+      const dimmed = state.mode === 'challenge';
+      ctx.globalAlpha = dimmed ? 0.45 : 1;
+      menuButton(ctx, button, String(button.value), '', state.endsTotal === button.value, '#1d6fd1');
+      ctx.globalAlpha = 1;
+    } else if (button.action === 'tutorial') {
+      menuButton(ctx, button, 'HOW TO PLAY', '', false, '#1d6fd1');
+    } else if (button.action === 'play') {
+      const pulse = 1 + Math.sin(state.time * 3.2) * 0.015;
+      ctx.save();
+      ctx.translate(button.x + button.w / 2, button.y + button.h / 2);
+      ctx.scale(pulse, pulse);
+      ctx.translate(-button.w / 2, -button.h / 2);
+      menuButton(ctx, { ...button, x: 0, y: 0 }, '▶  PLAY', '', true);
+      ctx.restore();
+    }
+  }
+  if (state.bestChallenge > 0) {
+    ctx.fillStyle = '#ffd166';
+    ctx.font = '700 16px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(`Button Challenge best: ${state.bestChallenge}`, VIEW.centreX, 692);
+  }
 }
 
 function drawBanner(ctx, state) {
   ctx.fillStyle = 'rgba(8,18,32,0.52)';
   ctx.fillRect(0, 0, VIEW.width, VIEW.height);
+  // Entrance: title scales in with a slight overshoot.
+  const t = Math.min(1, (state.bannerT || 0) / 0.45);
+  const ease = 1 + 2.2 * (t - 1) ** 3 + 1.2 * (t - 1) ** 2;
+  ctx.save();
+  ctx.translate(VIEW.centreX, 292);
+  ctx.scale(0.7 + 0.3 * ease, 0.7 + 0.3 * ease);
   ctx.textAlign = 'center';
   ctx.fillStyle = '#ffd166';
-  ctx.font = '900 58px system-ui, sans-serif';
-  ctx.fillText(state.bannerTitle || '', VIEW.centreX, 300);
+  ctx.font = '900 60px system-ui, sans-serif';
+  ctx.fillText(state.bannerTitle || '', 0, 0);
+  ctx.restore();
+  panel(ctx, VIEW.centreX - 330, 318, 660, state.mode === 'challenge' ? 64 : 132);
+  ctx.textAlign = 'center';
   ctx.fillStyle = '#eef7fc';
   ctx.font = '700 26px system-ui, sans-serif';
   ctx.fillText(state.bannerText || '', VIEW.centreX, 352);
-  ctx.font = '800 21px system-ui, sans-serif';
+  // Per-end table on the banner too.
+  if (state.mode !== 'challenge' && state.endScores.length) {
+    ctx.font = '700 17px system-ui, sans-serif';
+    const startX = VIEW.centreX - (state.endsTotal * 44) / 2;
+    for (let e = 0; e < state.endsTotal; e++) {
+      const x = startX + e * 44 + 22;
+      const rec = state.endScores[e];
+      ctx.fillStyle = '#9fc3dd';
+      ctx.fillText(String(e + 1), x, 392);
+      ctx.fillStyle = '#ff8fa0';
+      ctx.fillText(rec ? String(rec.red) : '·', x, 416);
+      ctx.fillStyle = '#8fc3ff';
+      ctx.fillText(rec ? String(rec.blue) : '·', x, 440);
+    }
+  }
+  const button = bannerButton(state);
+  menuButton(ctx, button,
+    state.phase === 'matchEnd' ? 'BACK TO MENU  (R = REMATCH)' : 'NEXT END  ▶', '', true);
+}
+
+const TUTORIAL_STEPS = [
+  ['1 · AIM & TURN', 'Move the mouse to lean the dotted line. Press Q / E (or tap the top corners on touch) to choose the turn — the stone curls that way, bending late as it slows. The ring shows where it would rest with no sweeping.'],
+  ['2 · SET THE WEIGHT', 'Hold the mouse (or finger) and release to throw. The WEIGHT meter is marked like a skip calls it: HOG, GUARD, HOUSE, BUTTON, THROUGH. Too light and the stone is hogged out; too heavy and it sails through.'],
+  ['3 · SWEEP!', 'While your stone slides, hold and wiggle fast. Sweeping melts the pebble: the stone runs farther AND straighter. Sweep to carry a draw home, or to hold the line past a guard.'],
+  ['4 · SCORE', 'Only the team with the closest stone scores — one point per stone closer than the rival\'s best. The hammer throws last; win the end and you give the hammer up. Blank an end to keep it.'],
+];
+
+function drawTutorial(ctx, state) {
+  ctx.fillStyle = 'rgba(6,14,26,0.78)';
+  ctx.fillRect(0, 0, VIEW.width, VIEW.height);
+  const w = 760;
+  const h = 380;
+  const x = VIEW.centreX - w / 2;
+  const y = 150;
+  panel(ctx, x, y, w, h);
+  const [title, body] = TUTORIAL_STEPS[Math.min(state.tutorialStep, TUTORIAL_STEPS.length - 1)];
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffd166';
+  ctx.font = '900 36px system-ui, sans-serif';
+  ctx.fillText(title, VIEW.centreX, y + 74);
+  ctx.fillStyle = '#eef7fc';
+  ctx.font = '600 21px system-ui, sans-serif';
+  wrapTextCentred(ctx, body, VIEW.centreX, y + 140, w - 110, 32);
+  // Progress dots.
+  for (let i = 0; i < TUTORIAL_STEPS.length; i++) {
+    ctx.beginPath();
+    ctx.arc(VIEW.centreX - 45 + i * 30, y + h - 84, 7, 0, Math.PI * 2);
+    ctx.fillStyle = i === state.tutorialStep ? '#ffd166' : 'rgba(160,190,215,0.4)';
+    ctx.fill();
+  }
   ctx.fillStyle = '#9fc3dd';
-  ctx.fillText(state.phase === 'matchEnd' ? 'CLICK OR PRESS R FOR A REMATCH' : 'CLICK TO START THE NEXT END', VIEW.centreX, 430);
+  ctx.font = '800 18px system-ui, sans-serif';
+  ctx.fillText(state.tutorialStep >= TUTORIAL_STEPS.length - 1 ? 'CLICK TO PLAY' : 'CLICK FOR NEXT  ▶', VIEW.centreX, y + h - 34);
+}
+
+function wrapTextCentred(ctx, text, cx, y, maxWidth, lineHeight) {
+  const words = text.split(' ');
+  let line = '';
+  let yy = y;
+  for (const word of words) {
+    const test = line ? `${line} ${word}` : word;
+    if (ctx.measureText(test).width > maxWidth && line) {
+      ctx.fillText(line, cx, yy);
+      line = word;
+      yy += lineHeight;
+    } else line = test;
+  }
+  if (line) ctx.fillText(line, cx, yy);
+}
+
+function drawPaused(ctx, state) {
+  ctx.fillStyle = 'rgba(6,14,26,0.66)';
+  ctx.fillRect(0, 0, VIEW.width, VIEW.height);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffd166';
+  ctx.font = '900 56px system-ui, sans-serif';
+  ctx.fillText('PAUSED', VIEW.centreX, 320);
+  ctx.fillStyle = '#eef7fc';
+  ctx.font = '700 22px system-ui, sans-serif';
+  ctx.fillText('P / Esc resume · R restart · M menu · H how to play', VIEW.centreX, 372);
+  void state;
 }
 
 export function roundRect(ctx, x, y, w, h, r) {

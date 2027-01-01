@@ -83,6 +83,76 @@ export function scoreChime(good) {
   });
 }
 
+// Short UI tick for menu buttons.
+export function uiClick() {
+  if (!ctx) return;
+  const t = ctx.currentTime;
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(880, t);
+  osc.frequency.exponentialRampToValueAtTime(1320, t + 0.05);
+  gain.gain.setValueAtTime(0.05, t);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
+  osc.connect(gain).connect(ctx.destination);
+  osc.start(t);
+  osc.stop(t + 0.1);
+}
+
+// Crowd cheer: filtered noise swelling up, a few random whistles on top.
+// Bigger for a match win than for a single end.
+export function crowdCheer(big = false) {
+  if (!ctx) return;
+  const t = ctx.currentTime;
+  const dur = big ? 2.4 : 1.3;
+  const source = ctx.createBufferSource();
+  source.buffer = noiseBuffer(dur);
+  const filter = ctx.createBiquadFilter();
+  filter.type = 'bandpass';
+  filter.frequency.setValueAtTime(700, t);
+  filter.frequency.linearRampToValueAtTime(1100, t + dur * 0.4);
+  filter.Q.value = 0.6;
+  const gain = ctx.createGain();
+  gain.gain.setValueAtTime(0.0001, t);
+  gain.gain.exponentialRampToValueAtTime(big ? 0.16 : 0.09, t + 0.25);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  source.connect(filter).connect(gain).connect(ctx.destination);
+  source.start(t);
+  for (let i = 0; i < (big ? 7 : 3); i++) {
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    const start = t + 0.15 + Math.random() * dur * 0.5;
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(1400 + Math.random() * 900, start);
+    osc.frequency.linearRampToValueAtTime(1900 + Math.random() * 900, start + 0.18);
+    g.gain.setValueAtTime(0.0001, start);
+    g.gain.exponentialRampToValueAtTime(0.025, start + 0.05);
+    g.gain.exponentialRampToValueAtTime(0.0001, start + 0.25);
+    osc.connect(g).connect(ctx.destination);
+    osc.start(start);
+    osc.stop(start + 0.3);
+  }
+}
+
+// Low granite rumble while a stone slides; volume follows its speed.
+let rumbleGain = null;
+export function setSlideSound(level) {
+  if (!ctx) return;
+  if (!rumbleGain) {
+    const source = ctx.createBufferSource();
+    source.buffer = noiseBuffer(2);
+    source.loop = true;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 320;
+    rumbleGain = ctx.createGain();
+    rumbleGain.gain.value = 0;
+    source.connect(filter).connect(rumbleGain).connect(ctx.destination);
+    source.start();
+  }
+  rumbleGain.gain.setTargetAtTime(Math.min(1, level) * 0.07, ctx.currentTime, 0.08);
+}
+
 function noiseBuffer(seconds) {
   const buffer = ctx.createBuffer(1, ctx.sampleRate * seconds, ctx.sampleRate);
   const data = buffer.getChannelData(0);

@@ -11,8 +11,35 @@ export const SHEET = {
 };
 
 export const MATCH = {
-  ends: 3,
+  ends: 3, // default; the menu offers 3 / 5 / 8
   stonesPerTeam: 4, // a short match: 24 stones, about 3 minutes
+  endOptions: [3, 5, 8],
+};
+
+// Three game modes, picked on the title menu.
+export const MODES = {
+  ai: { id: 'ai', label: 'VS RIVAL AI', blurb: 'A duel against the rival skip' },
+  duo: { id: 'duo', label: '2 PLAYERS', blurb: 'Same keyboard, red vs blue' },
+  challenge: { id: 'challenge', label: 'BUTTON CHALLENGE', blurb: '10 stones, closest wins points' },
+};
+
+// AI difficulty: error scale multiplies the skip's line/weight wander,
+// aggression scales how eagerly it calls take-outs and guards.
+export const DIFFICULTIES = {
+  rookie: { id: 'rookie', label: 'ROOKIE', errorScale: 2.7, aggression: 0.45, sweep: 0.35 },
+  club: { id: 'club', label: 'CLUB', errorScale: 1.0, aggression: 0.82, sweep: 0.55 },
+  champion: { id: 'champion', label: 'CHAMPION', errorScale: 0.42, aggression: 0.97, sweep: 0.85 },
+};
+
+// Button Challenge scoring rings, by distance from the button (metres).
+export const CHALLENGE = {
+  stones: 10,
+  rings: [
+    { maxDist: 0.3, points: 100, label: 'ON THE BUTTON' },
+    { maxDist: 0.61, points: 50, label: 'FOUR-FOOT' },
+    { maxDist: 1.22, points: 25, label: 'EIGHT-FOOT' },
+    { maxDist: SHEET.houseRadius, points: 10, label: 'IN THE HOUSE' },
+  ],
 };
 
 export const PHYSICS = {
