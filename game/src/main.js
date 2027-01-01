@@ -1,5 +1,6 @@
 // Button & Broom — match flow and input.
-// Modes: vs AI (3 difficulties), Crazy Ice (bumpers/zones vs AI),
+// Modes: 500 Years on Ice (10-chapter bilingual story mode),
+// vs AI (3 difficulties), Crazy Ice (bumpers/zones vs AI),
 // Shot Puzzles (8 endgames), 2-player local, Button Challenge.
 // Every match end rolls an ice condition; every throw gets a
 // broadcast commentary line; good shots build an on-fire streak.
@@ -11,7 +12,8 @@ import { SHEET, MATCH, MODES, DIFFICULTIES, CHALLENGE, ICE_CONDITIONS, otherTeam
 import { makeStone, stepStones, previewPath, weightForDistance, distanceToButton, inHouse, speedOf } from './physics.js';
 import { chooseShot, makeRng } from './ai.js';
 import { PUZZLES, ACHIEVEMENTS, envFor, snapshot, analyseShot, commentaryLine, checkGuardViolation, applyGuardViolation, weightRating, splitLine, endOutcomeLine } from './features.js';
-import { drawScene, VIEW, menuButtons, bannerButton, puzzleButtons } from './render.js';
+import { CHAPTERS, chapterEnterable, isPreviewOnlyRun, applyStoryResult, storyProgress, sweepAllowed, chapterEnv } from './story.js';
+import { drawScene, VIEW, menuButtons, bannerButton, puzzleButtons, storyButtons } from './render.js';
 import { ensureAudio, stoneClick, releaseWhoosh, setSweepSound, setSlideSound, scoreChime, crowdCheer, uiClick } from './audio.js';
 
 const canvas = document.getElementById('game');
@@ -22,6 +24,11 @@ canvas.height = VIEW.height;
 
 const params = new URLSearchParams(location.search);
 const rng = makeRng(Number(params.get('seed')) || 20261228);
+// Judge entry: ?story=all (or #judge) opens the story timeline with
+// every chapter previewable. Works offline and from file:// too.
+const judgePreview = params.get('story') === 'all'
+  || /(^|[#&])judge\b/.test(location.hash)
+  || location.hash.includes('story=all');
 
 // Settings survive reloads on the same machine; the game stays offline.
 const saved = (() => {
@@ -33,6 +40,7 @@ function persist() {
       mode: state.mode, difficulty: state.difficulty, ends: state.endsTotal,
       bestChallenge: state.bestChallenge, seenTutorial: state.seenTutorial,
       puzzleStars: state.puzzleStars, achievements: state.achievements,
+      storyStars: state.storyStars, storyLang: state.storyLang,
     }));
   } catch { /* private mode: play without saving */ }
 }
@@ -40,7 +48,7 @@ function persist() {
 const state = {
   phase: 'title',
   time: 0,
-  mode: MODES[saved.mode] ? saved.mode : 'ai',
+  mode: MODES[saved.mode] ? saved.mode : 'story',
   difficulty: DIFFICULTIES[saved.difficulty] ? saved.difficulty : 'club',
   endsTotal: MATCH.endOptions.includes(saved.ends) ? saved.ends : MATCH.ends,
   stones: [],
@@ -104,9 +112,20 @@ const state = {
   throwClock: 0,
   split: null, // { hog, tee } seconds
   lastWeight: '',
+  // v5: story mode — chapter, language, progress
+  storyIndex: 0,
+  storyLeft: 0,
+  storyResult: null, // { stars, verdict: { en, zh } }
+  storyStars: saved.storyStars || {},
+  storyLang: saved.storyLang === 'zh' ? 'zh' : 'en',
+  // Judge preview: session-only, never persisted — a fresh visit
+  // always starts with normal chapter-by-chapter unlocks.
+  storyPreview: judgePreview,
+  storyPreviewRun: false, // current chapter entered via preview while locked
 };
 
 function currentEnv() {
+  if (state.mode === 'story') return chapterEnv(CHAPTERS[state.storyIndex]);
   return envFor(state.mode, state.end, state.ice, state.wear);
 }
 
@@ -135,12 +154,12 @@ function say(message, sub = '') {
 
 function teamLabel(team) {
   if (state.mode === 'duo') return team === 'red' ? 'RED' : 'BLUE';
-  if (state.mode === 'challenge' || state.mode === 'puzzles') return 'YOU';
+  if (state.mode === 'challenge' || state.mode === 'puzzles' || state.mode === 'story') return 'YOU';
   return team === 'red' ? 'YOU' : 'RIVAL';
 }
 
 function isHumanTurn() {
-  if (state.mode === 'duo' || state.mode === 'challenge' || state.mode === 'puzzles') return true;
+  if (state.mode === 'duo' || state.mode === 'challenge' || state.mode === 'puzzles' || state.mode === 'story') return true;
   return state.turnTeam === 'red'; // ai and crazy both duel the rival
 }
 
@@ -190,14 +209,19 @@ function startMatch() {
   state.hammer = 'red';
   state.paused = false;
   state.streak = { red: 0, blue: 0 };
-  if (state.mode === 'challenge') startChallenge();
+  if (state.mode === 'story') {
+    state.phase = 'storySelect';
+    state.ice = ICE_CONDITIONS[0];
+    state.cameraTargetY = SHEET.teeY - 1.1;
+    say('', '');
+  } else if (state.mode === 'challenge') startChallenge();
   else if (state.mode === 'puzzles') {
     state.phase = 'puzzleSelect';
     state.ice = ICE_CONDITIONS[0];
     state.cameraTargetY = SHEET.teeY - 1.1;
     say('SHOT PUZZLES', 'Pick an endgame — 3 stars if you nail it');
   } else startEnd();
-  if (!state.seenTutorial) {
+  if (!state.seenTutorial && state.mode !== 'story') {
     state.tutorial = true;
     state.tutorialStep = 0;
   }
@@ -355,6 +379,105 @@ function finishPuzzle() {
   }
 }
 
+// ---- Story Mode: 500 Years on Ice -----------------------------------------
+function startChapter(index) {
+  if (!chapterEnterable(index, state.storyStars, state.storyPreview)) return;
+  state.storyPreviewRun = isPreviewOnlyRun(index, state.storyStars, state.storyPreview);
+  state.storyIndex = index;
+  const chapter = CHAPTERS[index];
+  state.ice = ICE_CONDITIONS[0];
+  state.streak = { red: 0, blue: 0 };
+  state.storyResult = null;
+  state.storyLeft = chapter.throws;
+  state.stones = chapter.setup.map((spec) => {
+    const stone = makeStone(spec.team, spec.x, spec.y);
+    stone.tag = spec.tag;
+    stone.angle = spec.x * 2 + spec.y;
+    return stone;
+  });
+  state.thrown = null;
+  state.phase = 'storyCard';
+  state.cameraTargetY = SHEET.teeY - 1.4;
+  state.zoomTarget = 0.95;
+  say('', '');
+  setCommentary(`${chapter.year} · ${chapter.place.en} — ${chapter.title.en}`);
+  status.textContent = `${chapter.year} ${chapter.title[state.storyLang]}. ${chapter.objective[state.storyLang]}`;
+}
+
+function beginChapterPlay() {
+  const chapter = CHAPTERS[state.storyIndex];
+  setCommentary(`${chapter.year}: ${chapter.objective.en}`);
+  nextStoryStone();
+}
+
+function nextStoryStone() {
+  const chapter = CHAPTERS[state.storyIndex];
+  if (state.storyLeft === 0) {
+    finishChapter();
+    return;
+  }
+  const stone = makeStone('red', 0, SHEET.hackY);
+  stone.storyThrown = true;
+  state.stones.push(stone);
+  state.thrown = stone;
+  state.turnTeam = 'red';
+  state.cameraTargetY = 2.2;
+  state.zoomTarget = 0.92;
+  state.phase = 'aim';
+  state.aimAngle = 0;
+  state.charge = chargeForSpeed(weightForDistance(SHEET.teeY, currentEnv().frictionScale));
+  updateAim();
+  const lang = state.storyLang;
+  say(`${chapter.year} · ${chapter.title[lang]} — ${state.storyLeft} ${lang === 'zh' ? '颗壶' : state.storyLeft > 1 ? 'STONES' : 'STONE'}`,
+    chapter.hint[lang]);
+}
+
+function finishChapter() {
+  const chapter = CHAPTERS[state.storyIndex];
+  const result = chapter.judge(state.stones);
+  // Preview-only runs (locked chapter entered via judge preview)
+  // show stars and the fact but save nothing: no stars, no
+  // unlocks, no Time Traveller. Unlocked chapters save as usual.
+  const applied = applyStoryResult(state.storyStars, state.storyIndex, result.stars, state.storyPreview);
+  result.previewOnly = applied.previewOnly;
+  result.saved = applied.saved;
+  state.storyResult = result;
+  if (applied.saved) {
+    state.storyStars = applied.stars;
+    persist();
+    if (storyProgress(state.storyStars).complete) unlock('time-traveller');
+  }
+  state.phase = 'storyResult';
+  state.bannerT = 0;
+  state.cameraTargetY = SHEET.teeY - 0.9;
+  state.zoomTarget = 1;
+  state.message = '';
+  state.subMessage = '';
+  status.textContent = `${chapter.year} ${chapter.title[state.storyLang]}: ${result.stars} stars. ${result.verdict[state.storyLang]}`;
+  setCommentary(result.verdict.en);
+  scoreChime(result.stars > 0);
+  if (result.stars === 3 || (state.storyIndex === CHAPTERS.length - 1 && result.stars > 0)) {
+    crowdCheer(true);
+    confetti();
+  }
+}
+
+function toggleStoryPreview() {
+  state.storyPreview = !state.storyPreview;
+  status.textContent = state.storyPreview
+    ? 'Preview all eras on: every chapter is open; locked chapters save no progress.'
+    : 'Preview off: chapters unlock one by one as you earn stars.';
+}
+
+function toggleStoryLang() {
+  state.storyLang = state.storyLang === 'zh' ? 'en' : 'zh';
+  persist();
+  if (state.phase === 'storyCard') {
+    const chapter = CHAPTERS[state.storyIndex];
+    status.textContent = `${chapter.year} ${chapter.title[state.storyLang]}. ${chapter.objective[state.storyLang]}`;
+  }
+}
+
 function nextStone() {
   if (state.stonesLeft.red === 0 && state.stonesLeft.blue === 0) {
     finishEnd();
@@ -404,6 +527,7 @@ function throwStone(angle, power, turn) {
   state.lastWeight = weightRating(power, weightForDistance(SHEET.teeY, currentEnv().frictionScale)).label;
   if (state.mode === 'challenge') state.challengeLeft--;
   else if (state.mode === 'puzzles') state.puzzleLeft--;
+  else if (state.mode === 'story') state.storyLeft--;
   else state.stonesLeft[stone.team]--;
   state.lastSpeed = power;
   state.phase = 'slide';
@@ -475,6 +599,13 @@ function finishStone() {
     state.cameraTargetY = SHEET.teeY - 1.2;
     state.phase = 'settling';
     setTimeout(nextPuzzleStone, 850);
+    return;
+  }
+  if (state.mode === 'story') {
+    if (hogged) say('HOGGED!', state.storyLang === 'zh' ? '没过前掷线——壶被移走。' : 'It never crossed the hog line — stone removed.');
+    state.cameraTargetY = SHEET.teeY - 1.2;
+    state.phase = 'settling';
+    setTimeout(nextStoryStone, 850);
     return;
   }
   if (hogged) {
@@ -585,7 +716,7 @@ function update(dt) {
   state.cameraY += (state.cameraTargetY - state.cameraY) * Math.min(1, dt * 3.2);
   state.zoom += (state.zoomTarget - state.zoom) * Math.min(1, dt * 2.4);
   state.shake = Math.max(0, state.shake - dt * 2.2);
-  if (state.phase === 'endBanner' || state.phase === 'matchEnd' || state.phase === 'puzzleResult') state.bannerT += dt;
+  if (['endBanner', 'matchEnd', 'puzzleResult', 'storyResult'].includes(state.phase)) state.bannerT += dt;
   if (state.commentaryT > 0) state.commentaryT -= dt;
   if (state.toast) {
     state.toast.t -= dt;
@@ -632,10 +763,11 @@ function update(dt) {
       // sweeps its own stone at a strength set by difficulty.
       const wiggle = Math.abs(state.mouseX - state.lastMouseX);
       const aiThrowing = thrown.team === 'blue' && (state.mode === 'ai' || state.mode === 'crazy');
+      const eraSweep = state.mode === 'story' ? sweepAllowed(CHAPTERS[state.storyIndex]) : 1;
       const target = aiThrowing
         ? DIFFICULTIES[state.difficulty].sweep
         : state.sweepHeld
-          ? Math.min(1, wiggle / 26 + 0.25)
+          ? Math.min(1, wiggle / 26 + 0.25) * eraSweep
           : 0;
       state.sweep += (target - state.sweep) * Math.min(1, dt * 10);
       setSweepSound(thrown.moving ? state.sweep : 0);
@@ -752,6 +884,22 @@ canvas.addEventListener('pointerdown', (event) => {
   }
   if (state.paused) return;
   if (state.phase === 'title') { handleMenuClick(pos); return; }
+  if (['storySelect', 'storyCard', 'storyResult'].includes(state.phase)) {
+    for (const button of storyButtons(state)) {
+      if (!hit(button, pos)) continue;
+      uiClick();
+      if (button.action === 'lang') toggleStoryLang();
+      if (button.action === 'preview') toggleStoryPreview();
+      if (button.action === 'chapter') startChapter(button.value);
+      if (button.action === 'begin') beginChapterPlay();
+      if (button.action === 'retryChapter') startChapter(state.storyIndex);
+      if (button.action === 'nextChapter') startChapter(Math.min(CHAPTERS.length - 1, state.storyIndex + 1));
+      if (button.action === 'timeline') { state.phase = 'storySelect'; say('', ''); }
+      if (button.action === 'menu') backToTitle();
+      return;
+    }
+    return;
+  }
   if (state.phase === 'puzzleSelect' || state.phase === 'puzzleResult') {
     for (const button of puzzleButtons(state)) {
       if (!hit(button, pos)) continue;
@@ -787,7 +935,10 @@ canvas.addEventListener('pointerdown', (event) => {
 window.addEventListener('pointerup', () => {
   state.sweepHeld = false;
   if (state.phase === 'charge' && !state.paused && !state.tutorial) {
-    say(state.turn === 1 ? 'IN-TURN AWAY' : 'OUT-TURN AWAY', 'Wiggle to sweep — farther and straighter!');
+    const noSweep = state.mode === 'story' && sweepAllowed(CHAPTERS[state.storyIndex]) === 0;
+    say(state.turn === 1 ? 'IN-TURN AWAY' : 'OUT-TURN AWAY',
+      noSweep ? (state.storyLang === 'zh' ? '这个年代没有扫冰——看它自己滑。' : 'No broom in this era — watch it run.')
+        : 'Wiggle to sweep — farther and straighter!');
     throwStone(state.aimAngle, state.chargeSpeed, state.turn);
   }
 });
@@ -816,13 +967,28 @@ window.addEventListener('keydown', (event) => {
   }
   if (key === 'h') { state.tutorial = true; state.tutorialStep = 0; }
   if (key === 'm' && state.phase !== 'title') backToTitle();
-  if (key === 'r' && state.phase !== 'title') startMatch();
+  if (key === 'r' && state.phase !== 'title') {
+    if (state.mode === 'story' && ['aim', 'charge', 'storyCard', 'storyResult'].includes(state.phase)) startChapter(state.storyIndex);
+    else startMatch();
+  }
+  if (key === 'l' && state.mode === 'story') toggleStoryLang();
+  if (key === 'v' && state.phase === 'storySelect') toggleStoryPreview();
+  if (key === 'enter' && state.phase === 'storyCard') beginChapterPlay();
+  if (key === 'enter' && state.phase === 'storyResult') {
+    const canNext = state.storyResult && (state.storyResult.stars > 0 || state.storyPreview)
+      && state.storyIndex < CHAPTERS.length - 1;
+    if (canNext) startChapter(state.storyIndex + 1);
+    else startChapter(state.storyIndex);
+  }
   if (key === 'enter' && state.phase === 'title') { persist(); startMatch(); }
-  if (state.phase === 'title' && ['1', '2', '3', '4', '5'].includes(key)) {
+  if (state.phase === 'title' && ['1', '2', '3', '4', '5', '6'].includes(key)) {
     state.mode = Object.keys(MODES)[Number(key) - 1];
     persist();
   }
   if (state.phase === 'puzzleSelect' && /^[1-8]$/.test(key)) startPuzzle(Number(key) - 1);
+  if (state.phase === 'storySelect' && /^[0-9]$/.test(key)) {
+    startChapter(key === '0' ? 9 : Number(key) - 1);
+  }
 });
 window.addEventListener('keyup', (event) => {
   if (event.key === ' ') state.sweepHeld = false;
@@ -898,9 +1064,9 @@ function setupShot(name) {
     setCommentary('YOU: Off the bumper and in! A bank shot the skip drew up on a napkin!');
     state.commentaryT = 99;
   } else if (name === 'cover') {
-    // Title menu over a dressed Crazy Ice sheet: five modes up front,
-    // bumpers and frost behind.
-    state.mode = 'crazy';
+    // Title menu over a dressed Crazy Ice sheet: story mode featured
+    // up front, bumpers and frost behind.
+    state.mode = 'story';
     state.end = 1;
     poseStone('blue', 0.42, SHEET.teeY + 0.28);
     poseStone('red', -0.55, SHEET.teeY - 0.62);
@@ -915,6 +1081,67 @@ function setupShot(name) {
     state.cameraY = SHEET.teeY - 2.6; // bumpers + frost peek around the menu
     state.cameraTargetY = state.cameraY;
     state.lastSpeed = weightForDistance(SHEET.teeY);
+    say('', '');
+  } else if (name === 'story') {
+    // Timeline select mid-journey: early chapters starred, later
+    // locked, judge-preview toggle visible at the bottom.
+    state.mode = 'story';
+    state.storyPreview = false;
+    state.storyStars = { 'dunblane-1511': 3, 'paisley-1540': 2, 'clubs-1838': 3, 'atlantic-1807': 2 };
+    state.phase = 'storySelect';
+    state.cameraY = SHEET.teeY - 2.2;
+    state.cameraTargetY = state.cameraY;
+    poseStone('blue', 0.42, SHEET.teeY + 0.28);
+    poseStone('red', -0.55, SHEET.teeY - 0.62);
+    say('', '');
+  } else if (name === 'storycard') {
+    // Chapter 8 story card (China breakthrough), English.
+    state.mode = 'story';
+    state.storyIndex = 7;
+    state.storyLang = 'en';
+    state.storyStars = Object.fromEntries(CHAPTERS.slice(0, 7).map((c) => [c.id, 2]));
+    state.phase = 'storyCard';
+    poseStone('blue', -0.38, SHEET.teeY + 0.1);
+    poseStone('blue', 0.42, SHEET.teeY + 0.5);
+    state.cameraY = SHEET.teeY - 1.4;
+    state.cameraTargetY = state.cameraY;
+    say('', '');
+  } else if (name === 'storyplay') {
+    // Chapter 1 gameplay: sepia pond, no sweeping, draw to the mark.
+    state.mode = 'story';
+    state.storyIndex = 0;
+    state.storyLeft = 1;
+    state.phase = 'aim';
+    const stone = poseStone('red', 0, SHEET.hackY);
+    stone.storyThrown = true;
+    state.thrown = stone;
+    state.cameraY = SHEET.teeY - 3.0;
+    state.cameraTargetY = state.cameraY;
+    state.zoom = 0.92;
+    state.zoomTarget = 0.92;
+    state.turn = 1;
+    state.aimAngle = -0.012;
+    state.charge = chargeForSpeed(weightForDistance(SHEET.teeY, currentEnv().frictionScale));
+    updateAim();
+    say('1511 · The Stone in the Pond — 1 STONE', CHAPTERS[0].hint.en);
+    setCommentary('1511 · Dunblane, Scotland — The Stone in the Pond');
+    state.commentaryT = 99;
+  } else if (name === 'storyfinal') {
+    // Final chapter result: timeline recap + Spirit of Curling.
+    state.mode = 'story';
+    state.storyIndex = 9;
+    state.storyStars = Object.fromEntries(CHAPTERS.map((c) => [c.id, 3]));
+    state.storyResult = CHAPTERS[9].judge([
+      Object.assign(makeStone('blue', 0.2, SHEET.teeY + 0.2), { tag: 'shot', out: true }),
+      Object.assign(makeStone('red', -0.3, SHEET.teeY - 0.1), { storyThrown: true }),
+      Object.assign(makeStone('red', 0.1, SHEET.teeY + 0.05), { storyThrown: true }),
+    ]);
+    state.phase = 'storyResult';
+    state.bannerT = 1.2;
+    poseStone('red', -0.3, SHEET.teeY - 0.1);
+    poseStone('red', 0.1, SHEET.teeY + 0.05);
+    state.cameraY = SHEET.teeY - 0.9;
+    state.cameraTargetY = state.cameraY;
     say('', '');
   } else if (name === 'aim') {
     // A Shot Puzzle at the hack: goal card, guard, curl preview.
@@ -967,7 +1194,17 @@ function setupShot(name) {
 
 const shot = params.get('shot');
 if (shot) setupShot(shot);
-else {
+else if (judgePreview) {
+  // Judge link (?story=all or #judge): straight to the timeline
+  // with preview on, all ten eras open.
+  setupShot('story');
+  state.storyStars = saved.storyStars || {}; // real progress, not the posed screenshot stars
+  state.storyPreview = true;
+  state.frozen = false;
+  state.phase = 'storySelect';
+  say('', '');
+  status.textContent = 'Preview all eras: every story chapter is open. Locked chapters save no progress.';
+} else {
   // Title backdrop: a dressed Crazy Ice sheet behind the menu.
   const keepMode = state.mode;
   setupShot('cover');

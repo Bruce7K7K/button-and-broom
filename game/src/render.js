@@ -3,6 +3,7 @@
 import { SHEET, TEAMS, MATCH, MODES, DIFFICULTIES, CHALLENGE } from './config.js';
 import { weightForDistance } from './physics.js';
 import { PUZZLES, ACHIEVEMENTS, envFor } from './features.js';
+import { CHAPTERS, STORY_TEXT, chapterUnlocked, chapterEnterable, isPreviewOnlyRun, storyProgress } from './story.js';
 
 export const VIEW = { width: 1280, height: 720, scale: 104, centreX: 640 };
 
@@ -23,18 +24,57 @@ export function scaleOf(state) {
 // Title-menu layout, shared with main.js hit-testing.
 export function menuButtons(state) {
   const buttons = [];
-  const modeIds = Object.keys(MODES);
-  modeIds.forEach((id, i) => {
-    buttons.push({ action: 'mode', value: id, x: VIEW.centreX - 514 + i * 208, y: 356, w: 196, h: 58 });
+  // Story mode is the flagship: one wide banner above the other modes.
+  buttons.push({ action: 'mode', value: 'story', x: VIEW.centreX - 514, y: 248, w: 1028, h: 62 });
+  Object.keys(MODES).filter((id) => id !== 'story').forEach((id, i) => {
+    buttons.push({ action: 'mode', value: id, x: VIEW.centreX - 514 + i * 208, y: 326, w: 196, h: 54 });
   });
   Object.keys(DIFFICULTIES).forEach((id, i) => {
-    buttons.push({ action: 'difficulty', value: id, x: VIEW.centreX - 330 + i * 224, y: 448, w: 212, h: 46 });
+    buttons.push({ action: 'difficulty', value: id, x: VIEW.centreX - 330 + i * 224, y: 400, w: 212, h: 44 });
   });
   MATCH.endOptions.forEach((ends, i) => {
-    buttons.push({ action: 'ends', value: ends, x: VIEW.centreX + 92 + i * 82, y: 516, w: 72, h: 46 });
+    buttons.push({ action: 'ends', value: ends, x: VIEW.centreX + 92 + i * 82, y: 458, w: 72, h: 44 });
   });
-  buttons.push({ action: 'tutorial', x: VIEW.centreX - 330, y: 516, w: 212, h: 46 });
-  buttons.push({ action: 'play', x: VIEW.centreX - 170, y: 592, w: 340, h: 66 });
+  buttons.push({ action: 'tutorial', x: VIEW.centreX - 330, y: 458, w: 212, h: 44 });
+  buttons.push({ action: 'play', x: VIEW.centreX - 170, y: 522, w: 340, h: 62 });
+  return buttons;
+}
+
+// Story screens: timeline grid, story card, chapter result.
+// Shared with main.js hit-testing; language toggle on every screen.
+export function storyButtons(state) {
+  const lang = { action: 'lang', x: 1110, y: 22, w: 132, h: 42 };
+  if (state.phase === 'storySelect') {
+    const buttons = CHAPTERS.map((chapter, i) => ({
+      action: 'chapter', value: i,
+      x: 86 + (i % 5) * 224, y: 168 + Math.floor(i / 5) * 188, w: 212, h: 172,
+    }));
+    // Bottom row: the judge-preview toggle (wide, bilingual) beside
+    // the menu button, aligned with the card grid above.
+    buttons.push({ action: 'preview', x: 86, y: 560, w: 640, h: 54 });
+    buttons.push({ action: 'menu', x: 742, y: 560, w: 452, h: 54 });
+    buttons.push(lang);
+    return buttons;
+  }
+  if (state.phase === 'storyCard') {
+    return [
+      { action: 'begin', x: VIEW.centreX - 340, y: 572, w: 410, h: 58 },
+      { action: 'timeline', x: VIEW.centreX + 90, y: 572, w: 250, h: 58 },
+      { ...lang, x: 930, y: 88 },
+    ];
+  }
+  // storyResult
+  const buttons = [
+    { action: 'retryChapter', x: VIEW.centreX - 510, y: 548, w: 320, h: 58 },
+    { action: 'timeline', x: VIEW.centreX + 190, y: 548, w: 320, h: 58 },
+    lang,
+  ];
+  // In preview, judges can walk the whole timeline chapter by
+  // chapter even without earning a star.
+  const canNext = state.storyResult
+    && (state.storyResult.stars > 0 || state.storyPreview)
+    && state.storyIndex < CHAPTERS.length - 1;
+  if (canNext) buttons.splice(1, 0, { action: 'nextChapter', x: VIEW.centreX - 160, y: 548, w: 320, h: 58 });
   return buttons;
 }
 
@@ -66,17 +106,19 @@ function teamName(state, teamId) {
 }
 
 export function drawScene(ctx, state) {
-  drawArena(ctx);
+  drawArena(ctx, state);
   drawSheet(ctx, state);
   drawBrushTrail(ctx, state);
   if (state.phase === 'aim' || state.phase === 'charge') drawAimPreview(ctx, state);
   for (const stone of state.stones) if (!stone.out) drawStone(ctx, state, stone);
   drawBumpers(ctx, state);
-  if (state.thrown && !state.thrown.out && state.phase === 'slide') drawBrush(ctx, state);
+  const eraHasBroom = state.mode !== 'story' || CHAPTERS[state.storyIndex].sweepScale > 0;
+  if (state.thrown && !state.thrown.out && state.phase === 'slide' && eraHasBroom) drawBrush(ctx, state);
   drawParticles(ctx, state);
-  if (state.phase !== 'title' && state.phase !== 'puzzleSelect') {
+  if (!['title', 'puzzleSelect', 'storySelect', 'storyCard', 'storyResult'].includes(state.phase)) {
     if (state.mode === 'challenge') drawChallengeHud(ctx, state);
     else if (state.mode === 'puzzles') drawPuzzleHud(ctx, state);
+    else if (state.mode === 'story') drawStoryHud(ctx, state);
     else drawScoreboard(ctx, state);
     drawMinimap(ctx, state);
     drawWeightMeter(ctx, state);
@@ -88,14 +130,18 @@ export function drawScene(ctx, state) {
   if (state.phase === 'title') drawTitle(ctx, state);
   if (state.phase === 'puzzleSelect') drawPuzzleSelect(ctx, state);
   if (state.phase === 'puzzleResult') drawPuzzleResult(ctx, state);
+  if (state.phase === 'storySelect') drawStorySelect(ctx, state);
+  if (state.phase === 'storyCard') drawStoryCard(ctx, state);
+  if (state.phase === 'storyResult') drawStoryResult(ctx, state);
   if (state.phase === 'endBanner' || state.phase === 'matchEnd') drawBanner(ctx, state);
   if (state.tutorial) drawTutorial(ctx, state);
   if (state.paused) drawPaused(ctx, state);
 }
 
-function drawArena(ctx) {
+function drawArena(ctx, state) {
+  const era = state && state.mode === 'story' ? CHAPTERS[state.storyIndex].palette : null;
   const grad = ctx.createLinearGradient(0, 0, 0, VIEW.height);
-  grad.addColorStop(0, '#0d1b2e');
+  grad.addColorStop(0, era ? era.bg : '#0d1b2e');
   grad.addColorStop(0.55, '#12283f');
   grad.addColorStop(1, '#0a1624');
   ctx.fillStyle = grad;
@@ -103,8 +149,10 @@ function drawArena(ctx) {
   // Arena boards and a soft crowd glow at the top.
   ctx.fillStyle = 'rgba(255,214,150,0.05)';
   ctx.fillRect(0, 0, VIEW.width, 64);
-  ctx.fillStyle = '#1d3a57';
+  ctx.fillStyle = era ? era.accent : '#1d3a57';
+  ctx.globalAlpha = era ? 0.55 : 1;
   ctx.fillRect(0, 64, VIEW.width, 6);
+  ctx.globalAlpha = 1;
   // Crowd: rows of soft dots above the boards.
   for (let row = 0; row < 3; row++) {
     for (let col = 0; col < 90; col++) {
@@ -152,6 +200,11 @@ function drawSheet(ctx, state) {
     ctx.fillStyle = state.ice.tint;
     ctx.fillRect(left, 0, width, VIEW.height);
   }
+  // Story era tint: sepia pond, parchment, Victorian blue, arena gold…
+  if (state.mode === 'story') {
+    ctx.fillStyle = CHAPTERS[state.storyIndex].palette.tint;
+    ctx.fillRect(left, 0, width, VIEW.height);
+  }
   // Free Guard Zone band: shaded while the five-stone rule is live.
   if (['ai', 'crazy', 'duo'].includes(state.mode) && (state.stonesThrownInEnd || 0) < 5
     && !['title', 'endBanner', 'matchEnd', 'puzzleSelect', 'puzzleResult'].includes(state.phase)) {
@@ -177,7 +230,7 @@ function drawSheet(ctx, state) {
 // Crazy Ice friction zones: glossy cyan speed strip with chevrons,
 // sparkly white frost that grabs the stone.
 function drawZones(ctx, state) {
-  const env = envFor(state.mode, state.end, state.ice);
+  const env = envFor(state.phase === 'title' ? 'crazy' : state.mode, state.phase === 'title' ? 1 : state.end, state.ice);
   for (const zone of env.zones) {
     const a = worldToScreen(state, zone.x, zone.y + zone.h);
     const b = worldToScreen(state, zone.x + zone.w, zone.y);
@@ -236,7 +289,7 @@ function drawZones(ctx, state) {
 
 // Crazy Ice bumpers: striped springy posts with a pulsing glow ring.
 function drawBumpers(ctx, state) {
-  const env = envFor(state.mode, state.end, state.ice);
+  const env = envFor(state.phase === 'title' ? 'crazy' : state.mode, state.phase === 'title' ? 1 : state.end, state.ice);
   for (const bumper of env.bumpers) {
     const p = worldToScreen(state, bumper.x, bumper.y);
     if (p.y < -60 || p.y > VIEW.height + 60) continue;
@@ -356,7 +409,7 @@ function drawParticles(ctx, state) {
 }
 
 function drawControlsHint(ctx, state) {
-  if (state.phase === 'title') return;
+  if (['title', 'storySelect', 'storyCard', 'storyResult'].includes(state.phase)) return;
   ctx.fillStyle = 'rgba(10,24,40,0.66)';
   roundRect(ctx, 28, VIEW.height - 52, 356, 34, 10);
   ctx.fill();
@@ -395,19 +448,29 @@ function drawChallengeHud(ctx, state) {
   }
 }
 
-function wrapText(ctx, text, x, y, maxWidth, lineHeight) {
-  const words = text.split(' ');
+// Line wrapping that handles both spaced English and unspaced
+// Chinese (story mode is bilingual): CJK characters are their own
+// break opportunities, English breaks at word boundaries.
+function wrapLines(ctx, text, maxWidth) {
+  const tokens = text.match(/[\u3400-\u9fff\uff00-\uffef]|[\u3000-\u30ff]|[^\s\u3400-\u9fff\uff00-\uffef\u3000-\u30ff]+|\s+/g) || [text];
+  const lines = [];
   let line = '';
-  let yy = y;
-  for (const word of words) {
-    const test = line ? `${line} ${word}` : word;
-    if (ctx.measureText(test).width > maxWidth && line) {
-      ctx.fillText(line, x, yy);
-      line = word;
-      yy += lineHeight;
+  for (const token of tokens) {
+    if (!line && /^\s+$/.test(token)) continue;
+    const test = line + token;
+    if (ctx.measureText(test).width > maxWidth && line.trim()) {
+      lines.push(line.trimEnd());
+      line = /^\s+$/.test(token) ? '' : token;
     } else line = test;
   }
-  if (line) ctx.fillText(line, x, yy);
+  if (line.trim()) lines.push(line.trimEnd());
+  return lines;
+}
+
+function wrapText(ctx, text, x, y, maxWidth, lineHeight) {
+  const lines = wrapLines(ctx, text, maxWidth);
+  lines.forEach((line, i) => ctx.fillText(line, x, y + i * lineHeight));
+  return y + lines.length * lineHeight;
 }
 
 function drawLineAt(ctx, state, worldY, colour, thickness, label) {
@@ -880,7 +943,7 @@ function drawPuzzleHud(ctx, state) {
 
 // Broadcast lower-third: LIVE badge + the commentator's line.
 function drawCommentary(ctx, state) {
-  if (!state.commentary || state.commentaryT <= 0 || state.phase === 'title') return;
+  if (!state.commentary || state.commentaryT <= 0 || ['title', 'storySelect', 'storyCard', 'storyResult'].includes(state.phase)) return;
   const alpha = Math.min(1, state.commentaryT / 0.8);
   ctx.globalAlpha = alpha;
   const x = 400;
@@ -1012,33 +1075,56 @@ function drawTitle(ctx, state) {
   ctx.fillRect(0, 0, VIEW.width, VIEW.height);
   ctx.textAlign = 'center';
   ctx.fillStyle = '#ffd166';
-  ctx.font = '900 72px system-ui, sans-serif';
-  ctx.fillText('BUTTON & BROOM', VIEW.centreX, 128);
+  ctx.font = '900 64px system-ui, sans-serif';
+  ctx.fillText('BUTTON & BROOM', VIEW.centreX, 108);
   ctx.fillStyle = '#eef7fc';
-  ctx.font = '700 23px system-ui, sans-serif';
-  ctx.fillText('Aim it. Curl it. Sweep it home. Closest stone to the button scores.', VIEW.centreX, 168);
-  ctx.font = '600 18px system-ui, sans-serif';
+  ctx.font = '700 22px system-ui, sans-serif';
+  ctx.fillText('Aim it. Curl it. Sweep it home. Closest stone to the button scores.', VIEW.centreX, 144);
+  ctx.font = '600 17px system-ui, sans-serif';
   ctx.fillStyle = '#cfe6f2';
-  ctx.fillText('MOUSE aim · Q/E turn · HOLD + RELEASE throw · WIGGLE to sweep', VIEW.centreX, 206);
-  ctx.fillText('Five modes · fresh ice every end · live commentary · achievements to hunt', VIEW.centreX, 234);
+  ctx.fillText('MOUSE aim · Q/E turn · HOLD + RELEASE throw · WIGGLE to sweep', VIEW.centreX, 176);
+  ctx.fillText('Six modes · a 500-year story · fresh ice every end · live commentary', VIEW.centreX, 202);
 
   const buttons = menuButtons(state);
   ctx.textAlign = 'left';
   ctx.fillStyle = '#9fc3dd';
   ctx.font = '800 15px system-ui, sans-serif';
-  ctx.fillText('MODE  (keys 1-5)', VIEW.centreX - 514, 344);
-  ctx.fillText('RIVAL DIFFICULTY', VIEW.centreX - 330, 438);
-  ctx.fillText('ENDS:', VIEW.centreX + 28, 545);
+  ctx.fillText('MODE  (keys 1-6)', VIEW.centreX - 514, 238);
+  ctx.font = '800 13px system-ui, sans-serif';
+  ctx.fillText('RIVAL DIFFICULTY', VIEW.centreX - 330, 396);
+  ctx.fillText('ENDS:', VIEW.centreX + 28, 487);
   for (const button of buttons) {
-    if (button.action === 'mode') {
-      menuButton(ctx, button, MODES[button.value].label, MODES[button.value].blurb, state.mode === button.value, '#d7263d', 17);
+    if (button.action === 'mode' && button.value === 'story') {
+      // Flagship banner: gold era strip, years, story progress.
+      const progress = storyProgress(state.storyStars || {});
+      const selected = state.mode === 'story';
+      const grad = ctx.createLinearGradient(button.x, 0, button.x + button.w, 0);
+      grad.addColorStop(0, selected ? '#8a5a10' : 'rgba(74,54,6,0.92)');
+      grad.addColorStop(0.5, selected ? '#c98a1b' : 'rgba(96,70,10,0.92)');
+      grad.addColorStop(1, selected ? '#8a5a10' : 'rgba(74,54,6,0.92)');
+      ctx.fillStyle = grad;
+      roundRect(ctx, button.x, button.y, button.w, button.h, 14);
+      ctx.fill();
+      ctx.strokeStyle = selected ? '#ffe9a8' : 'rgba(255,209,102,0.65)';
+      ctx.lineWidth = selected ? 3 : 2;
+      ctx.stroke();
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#fff6dd';
+      ctx.font = '900 27px system-ui, sans-serif';
+      ctx.fillText('★ 500 YEARS ON ICE · 冰上五百年 ★', button.x + button.w / 2, button.y + 30);
+      ctx.fillStyle = '#ffe3a3';
+      ctx.font = '700 15px system-ui, sans-serif';
+      ctx.fillText(`STORY MODE · 1511 → 2022 · 10 chapters · EN/中文 · ${progress.done}/10 eras · ${progress.total}/${progress.max} stars`,
+        button.x + button.w / 2, button.y + 52);
+    } else if (button.action === 'mode') {
+      menuButton(ctx, button, MODES[button.value].label, MODES[button.value].blurb, state.mode === button.value, '#d7263d', 16);
     } else if (button.action === 'difficulty') {
       const dimmed = state.mode !== 'ai' && state.mode !== 'crazy';
       ctx.globalAlpha = dimmed ? 0.45 : 1;
       menuButton(ctx, button, DIFFICULTIES[button.value].label, '', state.difficulty === button.value, '#1d6fd1');
       ctx.globalAlpha = 1;
     } else if (button.action === 'ends') {
-      const dimmed = state.mode === 'challenge' || state.mode === 'puzzles';
+      const dimmed = !['ai', 'crazy', 'duo'].includes(state.mode);
       ctx.globalAlpha = dimmed ? 0.45 : 1;
       menuButton(ctx, button, String(button.value), '', state.endsTotal === button.value, '#1d6fd1');
       ctx.globalAlpha = 1;
@@ -1059,8 +1145,9 @@ function drawTitle(ctx, state) {
   ctx.fillStyle = '#ffd166';
   ctx.font = '700 16px system-ui, sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText(`Puzzle stars ${stars}/${PUZZLES.length * 3} · Achievements ${unlocked}/${ACHIEVEMENTS.length}`
-    + (state.bestChallenge > 0 ? ` · Button Challenge best ${state.bestChallenge}` : ''), VIEW.centreX, 692);
+  const story = storyProgress(state.storyStars || {});
+  ctx.fillText(`Story ${story.done}/10 eras · ${story.total}/${story.max} stars · Puzzle stars ${stars}/${PUZZLES.length * 3} · Achievements ${unlocked}/${ACHIEVEMENTS.length}`
+    + (state.bestChallenge > 0 ? ` · Challenge best ${state.bestChallenge}` : ''), VIEW.centreX, 626);
 }
 
 function drawBanner(ctx, state) {
@@ -1138,18 +1225,9 @@ function drawTutorial(ctx, state) {
 }
 
 function wrapTextCentred(ctx, text, cx, y, maxWidth, lineHeight) {
-  const words = text.split(' ');
-  let line = '';
-  let yy = y;
-  for (const word of words) {
-    const test = line ? `${line} ${word}` : word;
-    if (ctx.measureText(test).width > maxWidth && line) {
-      ctx.fillText(line, cx, yy);
-      line = word;
-      yy += lineHeight;
-    } else line = test;
-  }
-  if (line) ctx.fillText(line, cx, yy);
+  const lines = wrapLines(ctx, text, maxWidth);
+  lines.forEach((line, i) => ctx.fillText(line, cx, y + i * lineHeight));
+  return y + lines.length * lineHeight;
 }
 
 function drawPaused(ctx, state) {
@@ -1164,6 +1242,289 @@ function drawPaused(ctx, state) {
   ctx.fillText('P / Esc resume · R restart · M menu · H how to play', VIEW.centreX, 372);
   void state;
 }
+
+// ---- Story Mode screens ---------------------------------------------------
+function drawLangToggle(ctx, state, button) {
+  ctx.fillStyle = 'rgba(16,38,60,0.92)';
+  roundRect(ctx, button.x, button.y, button.w, button.h, 12);
+  ctx.fill();
+  ctx.strokeStyle = '#ffd166';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.textAlign = 'center';
+  ctx.font = '900 17px system-ui, sans-serif';
+  ctx.fillStyle = state.storyLang === 'en' ? '#ffd166' : '#9fc3dd';
+  ctx.fillText('EN', button.x + 34, button.y + 28);
+  ctx.fillStyle = '#9fc3dd';
+  ctx.fillText('/', button.x + button.w / 2, button.y + 28);
+  ctx.fillStyle = state.storyLang === 'zh' ? '#ffd166' : '#9fc3dd';
+  ctx.fillText('中文', button.x + button.w - 36, button.y + 28);
+}
+
+// Small gold pill marking judge-preview screens.
+function drawPreviewBadge(ctx, x, y) {
+  ctx.save();
+  ctx.fillStyle = 'rgba(138,90,0,0.95)';
+  roundRect(ctx, x, y, 212, 34, 17);
+  ctx.fill();
+  ctx.strokeStyle = '#ffd166';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffe9b0';
+  ctx.font = '900 15px system-ui, sans-serif';
+  ctx.fillText(STORY_TEXT.previewBadge, x + 106, y + 22);
+  ctx.restore();
+}
+
+function drawStorySelect(ctx, state) {
+  const lang = state.storyLang;
+  ctx.fillStyle = 'rgba(8,18,32,0.66)';
+  ctx.fillRect(0, 0, VIEW.width, VIEW.height);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffd166';
+  ctx.font = '900 50px system-ui, sans-serif';
+  ctx.fillText(lang === 'zh' ? '冰上五百年' : '500 YEARS ON ICE', VIEW.centreX, 84);
+  const progress = storyProgress(state.storyStars || {});
+  ctx.fillStyle = state.storyPreview ? '#ffd166' : '#eef7fc';
+  ctx.font = '700 19px system-ui, sans-serif';
+  const sub = state.storyPreview ? STORY_TEXT.previewSelectSub[lang] : STORY_TEXT.selectSub[lang];
+  ctx.fillText(`${sub}  ·  ${progress.done}/10 · ★ ${progress.total}/${progress.max}`, VIEW.centreX, 120);
+  // Timeline spine behind the cards.
+  ctx.strokeStyle = 'rgba(255,209,102,0.4)';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(86, 254);
+  ctx.lineTo(1194, 254);
+  ctx.moveTo(86, 442);
+  ctx.lineTo(1194, 442);
+  ctx.stroke();
+  for (const button of storyButtons(state)) {
+    if (button.action === 'lang') { drawLangToggle(ctx, state, button); continue; }
+    if (button.action === 'menu') {
+      menuButton(ctx, button, STORY_TEXT.menu[lang], '', false, '#1d6fd1');
+      continue;
+    }
+    if (button.action === 'preview') {
+      // Judge preview toggle: gold when on, outlined when off,
+      // always bilingual so anyone can spot it.
+      menuButton(ctx, button,
+        state.storyPreview ? STORY_TEXT.previewOn : STORY_TEXT.previewAll,
+        STORY_TEXT.previewSub[lang], Boolean(state.storyPreview), '#8a5a00', 20);
+      continue;
+    }
+    const chapter = CHAPTERS[button.value];
+    const earned = (state.storyStars || {})[chapter.id] || 0;
+    const unlocked = chapterUnlocked(button.value, state.storyStars || {});
+    const enterable = chapterEnterable(button.value, state.storyStars || {}, state.storyPreview);
+    const previewOnly = isPreviewOnlyRun(button.value, state.storyStars || {}, state.storyPreview);
+    ctx.fillStyle = earned === 3 ? 'rgba(74,54,6,0.95)' : 'rgba(16,38,60,0.95)';
+    roundRect(ctx, button.x, button.y, button.w, button.h, 14);
+    ctx.fill();
+    ctx.strokeStyle = earned > 0 ? '#ffd166' : 'rgba(140,190,230,0.5)';
+    ctx.lineWidth = earned > 0 ? 3 : 2;
+    ctx.stroke();
+    // Era strip.
+    ctx.fillStyle = chapter.palette.accent;
+    roundRect(ctx, button.x, button.y, button.w, 10, 5);
+    ctx.fill();
+    ctx.textAlign = 'left';
+    ctx.fillStyle = chapter.palette.accent;
+    ctx.font = '900 27px system-ui, sans-serif';
+    ctx.fillText(chapter.year, button.x + 16, button.y + 44);
+    ctx.fillStyle = '#9fc3dd';
+    ctx.font = '700 13px system-ui, sans-serif';
+    ctx.fillText(chapter.place[lang], button.x + 16, button.y + 66);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '900 19px system-ui, sans-serif';
+    wrapText(ctx, chapter.title[lang], button.x + 16, button.y + 94, button.w - 32, 23);
+    if (enterable) {
+      const shortSkill = chapter.skill[lang].split(/[:：&]/)[0].trim();
+      ctx.fillStyle = '#cfe6f2';
+      ctx.font = '600 13px system-ui, sans-serif';
+      ctx.fillText(`${STORY_TEXT.teaches[lang]}: ${shortSkill}`, button.x + 16, button.y + 134);
+      ctx.fillStyle = '#ffd166';
+      ctx.font = '900 24px system-ui, sans-serif';
+      ctx.fillText('★★★'.slice(0, earned) + '☆☆☆'.slice(0, 3 - earned), button.x + 16, button.y + button.h - 14);
+      if (previewOnly) {
+        // Open for preview, but not yet earned: gold eye pill.
+        ctx.fillStyle = 'rgba(138,90,0,0.95)';
+        roundRect(ctx, button.x + button.w - 104, button.y + button.h - 38, 92, 26, 13);
+        ctx.fill();
+        ctx.strokeStyle = '#ffd166';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#ffe9b0';
+        ctx.font = '900 13px system-ui, sans-serif';
+        ctx.fillText(`👁 ${STORY_TEXT.previewCard[lang]}`, button.x + button.w - 58, button.y + button.h - 20);
+        ctx.textAlign = 'left';
+      }
+    }
+    if (!enterable) {
+      ctx.fillStyle = 'rgba(8,16,28,0.72)';
+      roundRect(ctx, button.x, button.y, button.w, button.h, 14);
+      ctx.fill();
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#cfe6f2';
+      ctx.font = '900 30px system-ui, sans-serif';
+      ctx.fillText('🔒', button.x + button.w / 2, button.y + 92);
+      ctx.font = '800 15px system-ui, sans-serif';
+      ctx.fillText(STORY_TEXT.locked[lang], button.x + button.w / 2, button.y + 122);
+    }
+  }
+}
+
+function drawStoryCard(ctx, state) {
+  const lang = state.storyLang;
+  const chapter = CHAPTERS[state.storyIndex];
+  ctx.fillStyle = 'rgba(8,18,32,0.55)';
+  ctx.fillRect(0, 0, VIEW.width, VIEW.height);
+  const x = 200;
+  const y = 70;
+  const w = 880;
+  const h = 580;
+  panel(ctx, x, y, w, h);
+  ctx.fillStyle = chapter.palette.accent;
+  roundRect(ctx, x, y, w, 12, 6);
+  ctx.fill();
+  ctx.textAlign = 'left';
+  ctx.fillStyle = chapter.palette.accent;
+  ctx.font = '900 52px system-ui, sans-serif';
+  ctx.fillText(chapter.year, x + 40, y + 66);
+  ctx.fillStyle = '#9fc3dd';
+  ctx.font = '700 17px system-ui, sans-serif';
+  ctx.fillText(`${chapter.place[lang]} · ${lang === 'zh' ? `第 ${state.storyIndex + 1} / 10 章` : `CHAPTER ${state.storyIndex + 1} / 10`}`, x + 40, y + 94);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 38px system-ui, sans-serif';
+  ctx.fillText(chapter.title[lang], x + 40, y + 136);
+  if (state.storyPreview) drawPreviewBadge(ctx, x + w - 372, y + 18);
+  ctx.fillStyle = '#eef7fc';
+  ctx.font = '600 19px system-ui, sans-serif';
+  let cursor = wrapText(ctx, chapter.story[lang], x + 40, y + 170, w - 80, 26);
+  cursor += 10;
+  ctx.fillStyle = chapter.palette.accent;
+  ctx.font = '900 15px system-ui, sans-serif';
+  ctx.fillText(STORY_TEXT.why[lang], x + 40, cursor);
+  ctx.fillStyle = '#cfe6f2';
+  ctx.font = '600 17px system-ui, sans-serif';
+  cursor = wrapText(ctx, chapter.why[lang], x + 40, cursor + 24, w - 80, 23);
+  // Objective box.
+  const boxY = Math.max(cursor + 14, y + 428);
+  ctx.fillStyle = 'rgba(255,209,102,0.12)';
+  roundRect(ctx, x + 32, boxY, w - 64, 84, 12);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,209,102,0.55)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.fillStyle = '#ffd166';
+  ctx.font = '900 15px system-ui, sans-serif';
+  ctx.fillText(`${STORY_TEXT.objective[lang]} · ${chapter.constraint[lang]}`, x + 52, boxY + 26);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '700 17px system-ui, sans-serif';
+  wrapText(ctx, chapter.objective[lang], x + 52, boxY + 50, w - 104, 21);
+  ctx.fillStyle = '#9fc3dd';
+  ctx.font = '700 14px system-ui, sans-serif';
+  ctx.fillText(`${STORY_TEXT.teaches[lang]}: ${chapter.skill[lang]}`, x + 40, boxY - 14);
+  for (const button of storyButtons(state)) {
+    if (button.action === 'lang') drawLangToggle(ctx, state, button);
+    else if (button.action === 'begin') menuButton(ctx, button, STORY_TEXT.begin[lang], '', true, '#c98a1b', 22);
+    else if (button.action === 'timeline') menuButton(ctx, button, STORY_TEXT.timeline[lang], '', false, '#1d6fd1', 19);
+  }
+}
+
+function drawStoryResult(ctx, state) {
+  const lang = state.storyLang;
+  const chapter = CHAPTERS[state.storyIndex];
+  const result = state.storyResult || { stars: 0, verdict: { en: '', zh: '' } };
+  const isFinal = state.storyIndex === CHAPTERS.length - 1;
+  const progress = storyProgress(state.storyStars || {});
+  ctx.fillStyle = 'rgba(8,18,32,0.55)';
+  ctx.fillRect(0, 0, VIEW.width, VIEW.height);
+  const t = Math.min(1, (state.bannerT || 0) / 0.45);
+  const ease = 1 + 2.2 * (t - 1) ** 3 + 1.2 * (t - 1) ** 2;
+  ctx.save();
+  ctx.translate(VIEW.centreX, 118);
+  ctx.scale(0.7 + 0.3 * ease, 0.7 + 0.3 * ease);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffd166';
+  ctx.font = '900 72px system-ui, sans-serif';
+  ctx.fillText('★★★'.slice(0, result.stars) + '☆☆☆'.slice(0, 3 - result.stars), 0, 0);
+  ctx.restore();
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 36px system-ui, sans-serif';
+  const headline = isFinal && result.stars > 0
+    ? STORY_TEXT.complete[lang]
+    : `${chapter.year} · ${chapter.title[lang]}`;
+  ctx.fillText(headline, VIEW.centreX, 182);
+  ctx.fillStyle = '#9fc3dd';
+  ctx.font = '700 17px system-ui, sans-serif';
+  const previewNote = result.previewOnly ? `  ·  ${STORY_TEXT.previewNoSave[lang]}` : '';
+  ctx.fillStyle = result.previewOnly ? '#ffd166' : '#9fc3dd';
+  ctx.fillText(`${progress.done}/10 ${lang === 'zh' ? '个时代' : 'eras'} · ★ ${progress.total}/${progress.max}${previewNote}`, VIEW.centreX, 212);
+  panel(ctx, VIEW.centreX - 440, 232, 880, 78);
+  ctx.fillStyle = '#eef7fc';
+  ctx.font = '700 21px system-ui, sans-serif';
+  wrapTextCentred(ctx, result.verdict[lang], VIEW.centreX, 266, 800, 27);
+  if (result.stars > 0) {
+    panel(ctx, VIEW.centreX - 440, 326, 880, 92);
+    ctx.fillStyle = chapter.palette.accent;
+    ctx.font = '900 15px system-ui, sans-serif';
+    ctx.fillText(STORY_TEXT.factUnlocked[lang], VIEW.centreX, 354);
+    ctx.fillStyle = '#cfe6f2';
+    ctx.font = '600 18px system-ui, sans-serif';
+    wrapTextCentred(ctx, chapter.fact[lang], VIEW.centreX, 384, 800, 24);
+  }
+  if (isFinal && result.stars > 0) {
+    // Full timeline recap + the Spirit of Curling.
+    panel(ctx, VIEW.centreX - 440, 432, 880, 100);
+    ctx.fillStyle = '#ffd166';
+    ctx.font = '800 16px system-ui, sans-serif';
+    ctx.fillText(CHAPTERS.map((c) => c.year).join('  →  '), VIEW.centreX, 464);
+    ctx.fillStyle = '#eef7fc';
+    ctx.font = '700 17px system-ui, sans-serif';
+    wrapTextCentred(ctx, STORY_TEXT.spirit[lang], VIEW.centreX, 496, 800, 23);
+  }
+  for (const button of storyButtons(state)) {
+    if (button.action === 'lang') drawLangToggle(ctx, state, button);
+    else if (button.action === 'retryChapter') menuButton(ctx, button, STORY_TEXT.retry[lang], '', result.stars === 0, '#c98a1b', 20);
+    else if (button.action === 'nextChapter') menuButton(ctx, button, STORY_TEXT.next[lang], '', true, '#c98a1b', 20);
+    else if (button.action === 'timeline') menuButton(ctx, button, STORY_TEXT.timeline[lang], '', false, '#1d6fd1', 20);
+  }
+}
+
+function drawStoryHud(ctx, state) {
+  const lang = state.storyLang;
+  const chapter = CHAPTERS[state.storyIndex];
+  panel(ctx, 28, 92, 300, 330);
+  ctx.textAlign = 'left';
+  ctx.fillStyle = chapter.palette.accent;
+  ctx.font = '900 30px system-ui, sans-serif';
+  ctx.fillText(chapter.year, 52, 136);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 21px system-ui, sans-serif';
+  let cursor = wrapText(ctx, chapter.title[lang], 52, 168, 252, 26);
+  ctx.fillStyle = '#ffd166';
+  ctx.font = '900 26px system-ui, sans-serif';
+  const earned = (state.storyStars || {})[chapter.id] || 0;
+  ctx.fillText('★★★'.slice(0, earned) + '☆☆☆'.slice(0, 3 - earned), 52, cursor + 22);
+  ctx.fillStyle = '#cfe6f2';
+  ctx.font = '600 15px system-ui, sans-serif';
+  cursor = wrapText(ctx, chapter.objective[lang], 52, cursor + 54, 252, 20);
+  ctx.fillStyle = '#9fc3dd';
+  ctx.font = '700 14px system-ui, sans-serif';
+  cursor = wrapText(ctx, `${STORY_TEXT.teaches[lang]}: ${chapter.skill[lang]}`, 52, cursor + 14, 252, 19);
+  ctx.fillStyle = chapter.sweepScale === 0 ? '#ff8fa0' : '#7fc8a9';
+  ctx.font = '900 15px system-ui, sans-serif';
+  wrapText(ctx, chapter.constraint[lang], 52, cursor + 16, 252, 20);
+  ctx.fillStyle = state.storyPreview ? '#ffd166' : '#9fc3dd';
+  ctx.font = '700 13px system-ui, sans-serif';
+  ctx.fillText(state.storyPreview
+    ? `${STORY_TEXT.previewBadge} · L = EN/中文`
+    : (lang === 'zh' ? '按 L 切换 EN/中文' : 'Press L for EN/中文'), 52, 408);
+}
+
 
 export function roundRect(ctx, x, y, w, h, r) {
   const radius = Math.min(r, w / 2, h / 2);

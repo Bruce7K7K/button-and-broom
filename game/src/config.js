@@ -16,8 +16,10 @@ export const MATCH = {
   endOptions: [3, 5, 8],
 };
 
-// Five game modes, picked on the title menu.
+// Six game modes, picked on the title menu. Story mode leads:
+// five centuries of curling history, played chapter by chapter.
 export const MODES = {
+  story: { id: 'story', label: '500 YEARS ON ICE', blurb: 'Story mode · 10 chapters · EN/中文' },
   ai: { id: 'ai', label: 'VS RIVAL AI', blurb: 'A duel against the rival skip' },
   crazy: { id: 'crazy', label: 'CRAZY ICE', blurb: 'Bumpers, speed strip, frost!' },
   puzzles: { id: 'puzzles', label: 'SHOT PUZZLES', blurb: '8 endgames, earn 3 stars' },

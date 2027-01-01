@@ -411,4 +411,5 @@ export const ACHIEVEMENTS = [
   { id: 'on-fire', label: 'ON FIRE', desc: 'Three good shots in a row' },
   { id: 'puzzle-star', label: 'PUZZLE MASTER', desc: 'Earn 3 stars on a Shot Puzzle' },
   { id: 'century', label: 'CENTURY', desc: 'Score 100 with one Button Challenge stone' },
+  { id: 'time-traveller', label: 'TIME TRAVELLER', desc: 'Finish all 10 story chapters' },
 ];

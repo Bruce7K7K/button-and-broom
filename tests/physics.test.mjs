@@ -3,7 +3,8 @@ import assert from 'node:assert';
 import { SHEET, DIFFICULTIES, ICE_CONDITIONS } from '../game/src/config.js';
 import { makeStone, stepStones, previewPath, weightForDistance, distanceToButton } from '../game/src/physics.js';
 import { chooseShot, makeRng } from '../game/src/ai.js';
-import { PUZZLES, envFor, snapshot, analyseShot, commentaryLine, inFreeGuardZone, checkGuardViolation, applyGuardViolation, weightRating, splitLine, endOutcomeLine } from '../game/src/features.js';
+import { PUZZLES, envFor, snapshot, analyseShot, commentaryLine, inFreeGuardZone, checkGuardViolation, applyGuardViolation, weightRating, splitLine, endOutcomeLine, ACHIEVEMENTS } from '../game/src/features.js';
+import { CHAPTERS, chapterUnlocked, chapterEnterable, isPreviewOnlyRun, applyStoryResult, storyProgress, sweepAllowed, chapterEnv } from '../game/src/story.js';
 
 function slide(stone, sweep = 0) {
   let hits = 0;
@@ -253,5 +254,113 @@ for (const [name, diff] of Object.entries(DIFFICULTIES)) {
       `FGZ respected, call=${s.call}`);
   }
   console.log('ok weight/splits/outcomes/keener ice/AI hammer tactics');
+}
+
+// 14. Story mode: 10 bilingual chapters, honest judges (untouched
+// setup = 0 stars, solved board = 3), unlock progression, era
+// sweep limits, and a Time Traveller achievement to earn.
+{
+  assert.strictEqual(CHAPTERS.length, 10, 'ten story chapters');
+  const ids = new Set();
+  for (const chapter of CHAPTERS) {
+    assert.ok(!ids.has(chapter.id), `unique chapter id ${chapter.id}`);
+    ids.add(chapter.id);
+    assert.ok(chapter.year && chapter.throws >= 1 && chapter.throws <= 2, `${chapter.id} shape`);
+    for (const field of ['place', 'title', 'story', 'why', 'objective', 'skill', 'hint', 'constraint', 'fact']) {
+      assert.ok(chapter[field].en && chapter[field].en.length > 3, `${chapter.id}.${field}.en present`);
+      assert.ok(chapter[field].zh && chapter[field].zh.length > 2, `${chapter.id}.${field}.zh present`);
+      assert.ok(/[一-鿿]/.test(chapter[field].zh), `${chapter.id}.${field}.zh is Chinese`);
+    }
+    assert.ok(chapter.palette.accent && chapter.palette.tint, `${chapter.id} era palette`);
+    const env = chapterEnv(chapter);
+    assert.ok(env.frictionScale > 0 && env.curlScale > 0 && env.zones.length === 0, `${chapter.id} env`);
+    const setup = chapter.setup.map((spec) => {
+      const stone = makeStone(spec.team, spec.x, spec.y);
+      stone.tag = spec.tag;
+      assert.ok(Math.abs(spec.x) < SHEET.halfWidth, `${chapter.id} setup inside sheet`);
+      return stone;
+    });
+    assert.strictEqual(chapter.judge(setup).stars, 0, `${chapter.id}: untouched setup scores 0`);
+    const judged = chapter.judge(setup);
+    assert.ok(judged.verdict.en && judged.verdict.zh, `${chapter.id} bilingual verdict`);
+  }
+  // Solved boards earn 3 stars on every chapter.
+  const solvedExtras = {
+    'dunblane-1511': [[0.05, SHEET.teeY]],
+    'paisley-1540': [[0.05, SHEET.teeY]],
+    'clubs-1838': [[0, SHEET.teeY - 2.8], [0.05, SHEET.teeY]],
+    'atlantic-1807': [[0.05, SHEET.teeY]],
+    'chamonix-1924': [[0.05, SHEET.teeY]],
+    'world-1959': [[0.1, SHEET.teeY - 0.2]],
+    'nagano-1998': [[0.05, SHEET.teeY + 0.14]],
+    'china-2010': [[0.05, SHEET.teeY]],
+    'newforms-2018': [[0.1, SHEET.teeY]],
+    'beijing-2022': [[-0.3, SHEET.teeY - 0.1], [0.1, SHEET.teeY + 0.05]],
+  };
+  for (const chapter of CHAPTERS) {
+    const stones = chapter.setup.map((spec) => {
+      const stone = makeStone(spec.team, spec.x, spec.y);
+      stone.tag = spec.tag;
+      if (spec.team === 'blue') stone.out = true; // solved: blues cleared
+      return stone;
+    });
+    // Guard stones that must stay put for a 3-star board.
+    const guard = stones.find((stone) => stone.tag === 'guard');
+    if (guard && chapter.id === 'paisley-1540') guard.out = false;
+    if (chapter.id === 'world-1959' || chapter.id === 'newforms-2018') {
+      // Keep the pre-placed red counters; blue shot is cleared above.
+    }
+    for (const [x, y] of solvedExtras[chapter.id]) {
+      const stone = makeStone('red', x, y);
+      stone.storyThrown = true;
+      stones.push(stone);
+    }
+    assert.strictEqual(chapter.judge(stones).stars, 3, `${chapter.id}: solved board earns 3 stars`);
+  }
+  // Unlock progression: chapter 1 open, each next needs a star before.
+  assert.ok(chapterUnlocked(0, {}), 'chapter 1 always unlocked');
+  assert.ok(!chapterUnlocked(1, {}), 'chapter 2 locked at start');
+  assert.ok(chapterUnlocked(1, { 'dunblane-1511': 1 }), 'one star unlocks chapter 2');
+  assert.ok(!chapterUnlocked(2, { 'dunblane-1511': 3 }), 'skipping ahead stays locked');
+  const allStars = Object.fromEntries(CHAPTERS.map((c) => [c.id, 2]));
+  assert.ok(chapterUnlocked(9, allStars), 'final chapter unlocks when journey done');
+  const progress = storyProgress(allStars);
+  assert.ok(progress.complete && progress.done === 10 && progress.total === 20 && progress.max === 30,
+    'story progress tallies');
+  assert.ok(!storyProgress({}).complete, 'empty progress incomplete');
+  // Era sweep limits: no broom in 1511, weak in 1540, full by 1807.
+  assert.strictEqual(sweepAllowed(CHAPTERS[0]), 0, '1511: no sweeping');
+  assert.ok(sweepAllowed(CHAPTERS[1]) > 0 && sweepAllowed(CHAPTERS[1]) < 1, '1540: weak sweeping');
+  assert.strictEqual(sweepAllowed(CHAPTERS[3]), 1, '1807: sweeping unlocked');
+  assert.ok(CHAPTERS[0].env.frictionScale > 1.1, '1511 rough ice is slow');
+  assert.ok(ACHIEVEMENTS.some((a) => a.id === 'time-traveller'), 'Time Traveller achievement exists');
+  // Judge preview: locked chapters enterable only in preview, and
+  // preview completions never touch saved progression.
+  assert.ok(!chapterEnterable(9, {}, false), 'final chapter locked for players');
+  assert.ok(chapterEnterable(9, {}, true), 'final chapter open in preview');
+  assert.ok(chapterEnterable(0, {}, false), 'chapter 1 enterable without preview');
+  assert.ok(isPreviewOnlyRun(9, {}, true), 'locked chapter in preview is preview-only');
+  assert.ok(!isPreviewOnlyRun(0, {}, true), 'unlocked chapter in preview still counts');
+  assert.ok(!isPreviewOnlyRun(9, allStars, true), 'earned final chapter in preview still counts');
+  assert.ok(!isPreviewOnlyRun(9, {}, false), 'no preview, no preview-only run');
+  const fresh = {};
+  const previewed = applyStoryResult(fresh, 9, 3, true);
+  assert.ok(previewed.previewOnly && !previewed.saved, 'preview result flagged unsaved');
+  assert.deepStrictEqual(previewed.stars, {}, 'preview 3 stars save nothing');
+  assert.deepStrictEqual(fresh, {}, 'preview does not mutate saved stars');
+  assert.ok(!chapterUnlocked(1, previewed.stars), 'preview unlocks nothing');
+  assert.ok(!storyProgress(previewed.stars).complete, 'preview cannot complete the journey');
+  // Normal play still saves and unlocks, with or without preview on.
+  const earned = applyStoryResult({}, 0, 2, false);
+  assert.ok(earned.saved && !earned.previewOnly, 'normal result saved');
+  assert.strictEqual(earned.stars['dunblane-1511'], 2, 'normal stars recorded');
+  assert.ok(chapterUnlocked(1, earned.stars), 'normal star unlocks chapter 2');
+  const earnedInPreview = applyStoryResult({}, 0, 1, true);
+  assert.ok(earnedInPreview.saved, 'unlocked chapter saves even in preview');
+  assert.ok(chapterUnlocked(1, earnedInPreview.stars), 'preview-mode earned star unlocks next');
+  const noDowngrade = applyStoryResult({ 'dunblane-1511': 3 }, 0, 1, false);
+  assert.strictEqual(noDowngrade.stars['dunblane-1511'], 3, 'best stars kept');
+  console.log('ok story mode: 10 bilingual chapters, judges honest, unlocks + era sweep');
+  console.log('ok judge preview: all chapters open, preview saves nothing, players still unlock');
 }
 console.log('ALL PHYSICS CHECKS PASSED');
